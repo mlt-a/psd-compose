@@ -21,11 +21,14 @@
     "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test"
   },
   "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
     "@resvg/resvg-js": "^2.6.2",
     "ag-psd": "^34.2.3",
-    "sharp": "^0.35.6"
+    "sharp": "^0.35.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^26.6.11",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",

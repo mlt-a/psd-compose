@@ -21,6 +21,14 @@ export async function writeImage(
   else await image.flatten({ background: "#ffffff" }).jpeg({ quality: 92 }).toFile(path);
 }
 
+/** A PNG that fits in a `maxSide` square, never enlarged. */
+export function encodePreview(raster: Raster, maxSide: number): Promise<Buffer> {
+  return rawImage(raster)
+    .resize({ width: maxSide, height: maxSide, fit: "inside", withoutEnlargement: true })
+    .png()
+    .toBuffer();
+}
+
 export type ImageFormat = "psd" | "png" | "jpeg";
 
 /** Identifies an embedded file by its first bytes. */

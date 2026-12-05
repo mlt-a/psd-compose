@@ -17,6 +17,7 @@ Commands:
   verify <psd> [--json] [--stored-pixels] [--displacement-map <file>]
                            Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
+  mcp                      Serve the document tools to an agent over stdio (MCP)
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
 smart object content (see "content" in inspect). A layer is a name, name#n or id:<n>.
@@ -132,6 +133,13 @@ async function main(argv: string[]): Promise<number> {
       ...doc.report(),
     };
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    return 0;
+  }
+  if (command === "mcp") {
+    if (rest.length > 0) throw new UsageError("mcp takes no argument");
+    const { serveMcp } = await import("./mcp.ts");
+    serveMcp();
+    // The server runs until the client closes stdin: exit through the event loop, not here.
     return 0;
   }
   throw new UsageError(`unknown command "${command}"`);

@@ -64,15 +64,16 @@ export function linkedFile(id: string, name: string): LinkedFile {
 export async function writeFixture(
   layers: Layer[],
   linkedFiles: LinkedFile[] = [],
+  size = SIZE,
 ): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "calque-"));
   const path = join(dir, "fixture.psd");
   const bytes = writePsdUint8Array({
-    width: SIZE,
-    height: SIZE,
+    width: size,
+    height: size,
     children: layers,
     linkedFiles,
-    imageData: pixels(SIZE, SIZE, [255, 255, 255, 255]),
+    imageData: pixels(size, size, [255, 255, 255, 255]),
   });
   await writeFile(path, bytes);
   return path;

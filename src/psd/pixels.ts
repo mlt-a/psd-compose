@@ -20,6 +20,7 @@ const patterns = new WeakMap<PsdDocument, Map<string, PatternInfo>>();
 const linkedFiles = new WeakMap<PsdDocument, Map<string, LinkedFile>>();
 const decodedImages = new WeakMap<PsdDocument, Map<string, Raster>>();
 const embeddedDocuments = new WeakMap<PsdDocument, Map<string, PsdDocument>>();
+const displacementMaps = new WeakMap<Layer, Raster>();
 
 export function linkLayer(layer: Layer, ag: AgLayer): void {
   layers.set(layer, ag);
@@ -104,4 +105,13 @@ export function embeddedDocument(doc: PsdDocument, sourceId: string): PsdDocumen
 /** The smart object placement: warp, transforms and content size. */
 export function placedData(layer: Layer): PlacedLayer | undefined {
   return layers.get(layer)?.placedLayer;
+}
+
+/** The map a layer's displace filter reads: not embedded in the PSD, so the reader loads it. */
+export function linkDisplacementMap(layer: Layer, map: Raster): void {
+  displacementMaps.set(layer, map);
+}
+
+export function displacementMap(layer: Layer): Raster | undefined {
+  return displacementMaps.get(layer);
 }

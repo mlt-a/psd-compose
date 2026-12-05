@@ -1,7 +1,9 @@
 import { composeBands, renderDocument } from "./composite/compose.ts";
 import type { ComposeOptions } from "./composite/compose.ts";
+import { applyMask, buildMask } from "./composite/mask.ts";
+import type { MaskPlane } from "./composite/mask.ts";
 import { layerImage, previewImage } from "./psd/pixels.ts";
-import type { Layer, PsdDocument, Warning } from "./psd/model.ts";
+import type { Bounds, Layer, PsdDocument, Warning } from "./psd/model.ts";
 import { smartObjects } from "./psd/selector.ts";
 import { renderSmartObject, unrenderable } from "./smart-object/render.ts";
 
@@ -212,6 +214,8 @@ export interface LayerVerification {
   selector: string;
   /** The placement: a custom warp mesh, a non-rectangular quad, or a plain rectangle. */
   kind: Placement;
+  /** Types of the smart filters applied to the layer. */
+  filters: string[];
   /** False when the layer cannot be recomputed: `reason` says why. */
   available: boolean;
   reason?: string;
@@ -219,6 +223,8 @@ export interface LayerVerification {
   psnr: number | null;
   /** Same measure after a 4x4 box average of both sides: insensitive to sub-pixel phase. */
   psnrQuarter: number | null;
+  /** The 1/4 measure with both sides multiplied by the masks of the layer and its groups. */
+  psnrQuarterVisible: number | null;
   /** Largest per-channel error on the 0..255 scale. */
   maxError: number;
   /** Pixels compared: those where the render or the stored layer is not fully transparent. */
@@ -240,8 +246,10 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
     name: layer.name,
     selector: layer.selector ?? `id:${layer.id}`,
     kind: placementOf(layer),
+    filters: layer.smartObject!.filters.filter((f) => f.enabled).map((f) => f.type),
     psnr: null,
     psnrQuarter: null,
+    psnrQuarterVisible: null,
     maxError: 0,
     pixels: 0,
   };
@@ -256,43 +264,99 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
 
   const { bounds, image } = render.pixels;
   const sb = layer.bounds;
-  const left = Math.max(0, Math.min(sb.left, bounds.left));
-  const top = Math.max(0, Math.min(sb.top, bounds.top));
-  const right = Math.min(doc.width, Math.max(sb.right, bounds.right));
-  const bottom = Math.min(doc.height, Math.max(sb.bottom, bounds.bottom));
+  const region = {
+    left: Math.max(0, Math.min(sb.left, bounds.left)),
+    top: Math.max(0, Math.min(sb.top, bounds.top)),
+    right: Math.min(doc.width, Math.max(sb.right, bounds.right)),
+    bottom: Math.min(doc.height, Math.max(sb.bottom, bounds.bottom)),
+  };
+  const planes = [layer, ...(ancestorsOf(doc.layers, layer) ?? [])]
+    .map(buildMask)
+    .filter((plane) => plane !== undefined);
+  return {
+    ...base,
+    available: true,
+    ...comparePixels(
+      { image, left: bounds.left, top: bounds.top },
+      { image: stored, left: sb.left, top: sb.top },
+      region,
+      planes,
+      doc,
+    ),
+  };
+}
+
+/** A straight RGBA image placed at (`left`, `top`) in document space. */
+interface Placed {
+  image: { width: number; height: number; data: ArrayLike<number> };
+  left: number;
+  top: number;
+}
+
+/**
+ * Compares two placed images over `region`, on premultiplied RGB. The visible measure first
+ * multiplies both sides by `planes` (the masks of the layer and of its ancestor groups): what
+ * a mask hides is out of the document, whatever the layer holds there.
+ */
+export function comparePixels(
+  ours: Placed,
+  theirs: Placed,
+  region: Bounds,
+  planes: MaskPlane[],
+  doc: { width: number; height: number },
+): Pick<LayerVerification, "psnr" | "psnrQuarter" | "psnrQuarterVisible" | "maxError" | "pixels"> {
   let squares = 0;
   let maxError = 0;
   let pixels = 0;
-  const ours = new QuarterGrid(doc.width, doc.height);
-  const theirs = new QuarterGrid(doc.width, doc.height);
-  for (let y = top; y < bottom; y++) {
-    for (let x = left; x < right; x++) {
-      const po = pixelAt(image, x - bounds.left, y - bounds.top);
-      const ps = pixelAt(stored, x - sb.left, y - sb.top);
-      const ao = po < 0 ? 0 : image.data[po + 3]! / 255;
-      const as = ps < 0 ? 0 : stored.data[ps + 3]! / 255;
+  const grids = [0, 1, 2, 3].map(() => new QuarterGrid(doc.width, doc.height));
+  const [oursRaw, theirsRaw, oursSeen, theirsSeen] = grids as [
+    QuarterGrid,
+    QuarterGrid,
+    QuarterGrid,
+    QuarterGrid,
+  ];
+  const visible = new Float32Array(doc.width * 4);
+  for (let y = region.top; y < region.bottom; y++) {
+    visible.fill(1);
+    for (const plane of planes) applyMask(plane, y, visible, region.left, region.right);
+    for (let x = region.left; x < region.right; x++) {
+      const po = pixelAt(ours.image, x - ours.left, y - ours.top);
+      const ps = pixelAt(theirs.image, x - theirs.left, y - theirs.top);
+      const ao = po < 0 ? 0 : ours.image.data[po + 3]! / 255;
+      const as = ps < 0 ? 0 : theirs.image.data[ps + 3]! / 255;
       if (ao <= 0 && as <= 0) continue;
       pixels++;
       // Premultiplied, on the 0..255 scale.
-      const [r1, g1, b1] = premultiplied(image.data, po, ao);
-      const [r2, g2, b2] = premultiplied(stored.data, ps, as);
+      const [r1, g1, b1] = premultiplied(ours.image.data, po, ao);
+      const [r2, g2, b2] = premultiplied(theirs.image.data, ps, as);
       for (const error of [Math.abs(r1 - r2), Math.abs(g1 - g2), Math.abs(b1 - b2)]) {
         squares += error * error;
         if (error > maxError) maxError = error;
       }
-      ours.add(x, y, r1, g1, b1, ao * 255);
-      theirs.add(x, y, r2, g2, b2, as * 255);
+      oursRaw.add(x, y, r1, g1, b1, ao * 255);
+      theirsRaw.add(x, y, r2, g2, b2, as * 255);
+      const f = visible[x * 4 + 3]!;
+      oursSeen.add(x, y, r1 * f, g1 * f, b1 * f, ao * 255 * f);
+      theirsSeen.add(x, y, r2 * f, g2 * f, b2 * f, as * 255 * f);
     }
   }
-  const psnrQuarter = ours.psnr(theirs);
   return {
-    ...base,
-    available: true,
     psnr: score(squares, pixels),
-    psnrQuarter,
+    psnrQuarter: oursRaw.psnr(theirsRaw),
+    psnrQuarterVisible: oursSeen.psnr(theirsSeen),
     maxError,
     pixels,
   };
+}
+
+/** The groups that contain `target`, innermost first; `undefined` when it is not in `layers`. */
+function ancestorsOf(layers: Layer[], target: Layer): Layer[] | undefined {
+  for (const layer of layers) {
+    if (layer === target) return [];
+    const inside = layer.children && ancestorsOf(layer.children, target);
+    if (inside) return [...inside, layer];
+  }
+  return undefined;
 }
 
 /** Premultiplied RGB of the pixel at offset `o` (-1: outside the image), 0..255. */

@@ -54,9 +54,11 @@ for await (const file of psdFiles(root)) {
     const result = verifyDocument(report);
     const layerResults = verifyLayers(report);
     for (const layer of layerResults) if (layer.available) compared.push({ file: name, layer });
-    const measured = layerResults.filter((l) => l.available && l.psnrQuarter !== null);
+    const measured = layerResults.filter((l) => l.available && l.psnrQuarterVisible !== null);
     const worst =
-      measured.length > 0 ? Math.min(...measured.map((l) => l.psnrQuarter!)).toFixed(1) : "-";
+      measured.length > 0
+        ? Math.min(...measured.map((l) => l.psnrQuarterVisible!)).toFixed(1)
+        : "-";
     const ms = Math.round(performance.now() - start);
     const psnr = !result.available
       ? "no preview"
@@ -89,25 +91,41 @@ console.log(
   `${cleanPassing} of ${clean} files with a meaningful oracle and no missing feature reach ${QUALITY_DB} dB at 1/4`,
 );
 
-console.log("\nLayer oracle at 1/4 (recomputed smart object vs stored pixels):");
+const db = (v: number | undefined) =>
+  v === undefined ? "-" : Number.isFinite(v) ? v.toFixed(1) : "inf";
+
+console.log("\nLayer oracle, visible at 1/4 (recomputed smart object vs stored pixels):");
 console.log("| placement | layers | min dB | median dB | max dB | below 33 dB |");
 console.log("| --- | --- | --- | --- | --- | --- |");
 for (const kind of ["perspective", "mesh", "plain"]) {
   const group = compared.filter(({ layer }) => layer.kind === kind);
-  const values = group.map(({ layer }) => layer.psnrQuarter ?? Infinity).toSorted((a, b) => a - b);
-  const db = (v: number | undefined) =>
-    v === undefined ? "-" : Number.isFinite(v) ? v.toFixed(1) : "inf";
+  const values = group
+    .map(({ layer }) => layer.psnrQuarterVisible ?? Infinity)
+    .toSorted((a, b) => a - b);
   const median = values[Math.floor(values.length / 2)];
   const below = values.filter((v) => v < LAYER_DB).length;
   console.log(
     `| ${kind} | ${values.length} | ${db(values[0])} | ${db(median)} | ${db(values.at(-1))} | ${below} |`,
   );
 }
+console.log("\nLayer oracle, visible at 1/4, by smart filter:");
+console.log("| filter | layers | min dB | median dB | below 33 dB |");
+console.log("| --- | --- | --- | --- | --- |");
+for (const type of new Set(compared.flatMap(({ layer }) => layer.filters))) {
+  const group = compared.filter(({ layer }) => layer.filters.includes(type));
+  const values = group
+    .map(({ layer }) => layer.psnrQuarterVisible ?? Infinity)
+    .toSorted((a, b) => a - b);
+  const below = values.filter((v) => v < LAYER_DB).length;
+  console.log(
+    `| ${type} | ${values.length} | ${db(values[0])} | ${db(values[Math.floor(values.length / 2)])} | ${below} |`,
+  );
+}
 console.log(`\nLayers below ${LAYER_DB} dB:`);
 for (const { file, layer } of compared) {
-  if (layer.psnrQuarter !== null && layer.psnrQuarter < LAYER_DB) {
+  if (layer.psnrQuarterVisible !== null && layer.psnrQuarterVisible < LAYER_DB) {
     console.log(
-      `- ${file} ${layer.selector} [${layer.kind}] ${layer.psnrQuarter.toFixed(1)} dB at 1/4 (${layer.psnr?.toFixed(1)} raw)`,
+      `- ${file} ${layer.selector} [${[layer.kind, ...layer.filters].join(" + ")}] ${layer.psnrQuarterVisible.toFixed(1)} dB visible at 1/4 (${layer.psnrQuarter?.toFixed(1) ?? "inf"} unmasked at 1/4, ${layer.psnr?.toFixed(1) ?? "inf"} raw)`,
     );
   }
 }

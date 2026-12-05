@@ -10,14 +10,15 @@ const USAGE = `Usage: calque <command> [options]
 
 Commands:
   inspect <psd> [--json]   List layers, smart objects, selectors and warnings
-  render <psd> --out <png> [--width N] [--stored-pixels]
+  render <psd> --out <png> [--width N] [--stored-pixels] [--displacement-map <file>]
                            Compose the layers and write a PNG
-  verify <psd> [--json] [--stored-pixels]
+  verify <psd> [--json] [--stored-pixels] [--displacement-map <file>]
                            Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
 
 Smart objects are recomputed from their content. --stored-pixels draws the pixels Photoshop
-stored instead.
+stored instead. A displace filter stores the path of its map, not the map: it is read next to
+the PSD, or from --displacement-map (a PSD, PNG or JPEG file).
 `;
 
 class UsageError extends Error {}
@@ -55,10 +56,14 @@ async function main(argv: string[]): Promise<number> {
   if (command === "verify") {
     const { values, file } = parse(
       rest,
-      { json: { type: "boolean" }, "stored-pixels": { type: "boolean" } },
+      {
+        json: { type: "boolean" },
+        "stored-pixels": { type: "boolean" },
+        "displacement-map": { type: "string" },
+      },
       "verify",
     );
-    const doc = await readPsdFile(file);
+    const doc = await readPsdFile(file, { displacementMap: values["displacement-map"] });
     const result = verifyDocument(doc, { storedPixels: values["stored-pixels"] });
     const layers = verifyLayers(doc);
     process.stdout.write(
@@ -71,7 +76,12 @@ async function main(argv: string[]): Promise<number> {
   if (command === "render") {
     const { values, file } = parse(
       rest,
-      { out: { type: "string" }, width: { type: "string" }, "stored-pixels": { type: "boolean" } },
+      {
+        out: { type: "string" },
+        width: { type: "string" },
+        "stored-pixels": { type: "boolean" },
+        "displacement-map": { type: "string" },
+      },
       "render",
     );
     if (!values.out) throw new UsageError("render needs --out <png>");
@@ -79,7 +89,7 @@ async function main(argv: string[]): Promise<number> {
     if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
       throw new UsageError("--width must be a positive integer");
     }
-    const doc = await readPsdFile(file);
+    const doc = await readPsdFile(file, { displacementMap: values["displacement-map"] });
     const raster = renderDocument(doc, { storedPixels: values["stored-pixels"] });
     await writePng(values.out, raster, width);
     const outWidth = width ?? raster.width;

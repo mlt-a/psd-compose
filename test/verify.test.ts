@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PixelData } from "ag-psd";
-import { QuarterGrid, verifyDocument } from "../src/verify.ts";
+import type { MaskPlane } from "../src/composite/mask.ts";
+import { QuarterGrid, comparePixels, verifyDocument } from "../src/verify.ts";
 import { fixtureDocument, solidLayer } from "./fixtures/synthetic.ts";
 
 const SIZE = 8;
@@ -68,4 +69,43 @@ test("quarter PSNR: a 2 px shift fails the 33 dB bar, a 0.5 px shift passes it",
   const shifted05 = textureGrid(0).psnr(textureGrid(0.5));
   assert.ok(shifted2 !== null && shifted2 < 33, `2 px: ${shifted2}`);
   assert.ok(shifted05 !== null && shifted05 > 33, `0.5 px: ${shifted05}`);
+});
+
+/** A gray image of `size` px, with a 2 px bright stripe at column 8 when `stripe` is set. */
+function placedImage(size: number, stripe: boolean) {
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const bright = stripe && i % size >= 8 && i % size < 10;
+    data.set([bright ? 255 : 100, bright ? 255 : 100, bright ? 255 : 100, 255], i * 4);
+  }
+  return { image: { width: size, height: size, data }, left: 0, top: 0 };
+}
+
+/** A mask without pixels: its constant value (0 hides, 255 shows) applies everywhere. */
+function constantMask(value: 0 | 255): MaskPlane {
+  const lut = Float32Array.from({ length: 256 }, (_, v) => v / 255);
+  return { left: 0, top: 0, width: 0, height: 0, data: [], stride: 1, lut, outside: value };
+}
+
+test("visible PSNR ignores a difference under a hiding mask, the raw one does not", () => {
+  const size = 32;
+  const region = { left: 0, top: 0, right: size, bottom: size };
+  const doc = { width: size, height: size };
+  const [ours, theirs] = [placedImage(size, true), placedImage(size, false)];
+  const hidden = comparePixels(ours, theirs, region, [constantMask(0)], doc);
+  assert.equal(hidden.psnrQuarterVisible, null);
+  assert.ok(hidden.psnrQuarter !== null && hidden.psnrQuarter < 33, `raw: ${hidden.psnrQuarter}`);
+});
+
+test("visible PSNR keeps a difference under a white mask", () => {
+  const size = 32;
+  const region = { left: 0, top: 0, right: size, bottom: size };
+  const doc = { width: size, height: size };
+  const [ours, theirs] = [placedImage(size, true), placedImage(size, false)];
+  const shown = comparePixels(ours, theirs, region, [constantMask(255)], doc);
+  assert.ok(shown.psnrQuarter !== null && shown.psnrQuarter < 33, `raw: ${shown.psnrQuarter}`);
+  assert.ok(
+    shown.psnrQuarterVisible !== null && shown.psnrQuarterVisible < 33,
+    `visible: ${shown.psnrQuarterVisible}`,
+  );
 });

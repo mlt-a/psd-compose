@@ -102,7 +102,7 @@ function formatLayer(layer: LayerVerification): string {
   const head = `${layer.selector} [${layer.kind}]`;
   if (!layer.available) return `${head} not compared: ${layer.reason}`;
   const psnr = dbOrIdentical(layer.psnr);
-  return `${head} ${psnr}, ${dbOrIdentical(layer.psnrQuarter)} at 1/4 (max error ${layer.maxError.toFixed(1)}, ${layer.pixels} px)`;
+  return `${head} ${psnr}, ${dbOrIdentical(layer.psnrQuarterVisible)} visible, ${dbOrIdentical(layer.psnrQuarter)} at 1/4 (max error ${layer.maxError.toFixed(1)}, ${layer.pixels} px)`;
 }
 
 function dbOrIdentical(psnr: number | null): string {

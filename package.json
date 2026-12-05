@@ -1,0 +1,35 @@
+{
+  "name": "calque",
+  "version": "0.1.0",
+  "description": "Headless PSD editor for agents: replace smart objects with SVG logos and export.",
+  "license": "MIT",
+  "bin": {
+    "calque": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "test": "node --test --test-timeout=30000 \"test/**/*.test.ts\"",
+    "corpus": "node scripts/corpus.ts",
+    "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test"
+  },
+  "dependencies": {
+    "ag-psd": "^34.2.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

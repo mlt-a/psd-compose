@@ -96,3 +96,91 @@ test("outside the mask bounds the default color decides", () => {
   near(hiddenOutside(0, 0), [200, 200, 200, 255]);
   near(hiddenOutside(3, 3), [255, 0, 0, 255]);
 });
+
+test("mask density lifts the mask towards fully visible", () => {
+  const rect: [number, number, number, number] = [0, 0, SIZE, SIZE];
+  const out = render([
+    background(),
+    solidLayer(
+      "Red",
+      [255, 0, 0, 255],
+      { mask: { rect, value: 0, defaultColor: 0, density: 0.5 } },
+      SIZE,
+    ),
+  ]);
+  // A fully hiding mask at density 0.5 shows the layer at half strength.
+  near(out(3, 3), [228, 100, 100, 255]);
+});
+
+test("mask feather softens the mask edge", () => {
+  const out = render([
+    background(),
+    solidLayer(
+      "Red",
+      [255, 0, 0, 255],
+      { mask: { rect: [2, 2, 6, 6], value: 255, defaultColor: 0, feather: 2 } },
+      SIZE,
+    ),
+  ]);
+  const edge = out(2, 3)[1]!;
+  // Green goes from 200 (layer hidden) to 0 (layer visible). A hard edge would give 0 here.
+  assert.ok(edge > 0 && edge < 200, `edge green ${edge}`);
+  assert.ok(out(1, 3)[1]! > edge, "the fade reaches outside the mask rectangle");
+});
+
+test("fill opacity fades the layer like opacity when there are no layer effects", () => {
+  const fill = render([
+    background(),
+    solidLayer("Red", [255, 0, 0, 255], { fillOpacity: 0.5 }, SIZE),
+  ]);
+  near(fill(0, 0), [228, 100, 100, 255]);
+});
+
+test("blendClippedElements decides whether clipped layers use the base blend mode", () => {
+  const stack = (blendClippedElements: boolean) =>
+    render([
+      background(),
+      solidLayer(
+        "Base",
+        [100, 100, 100, 255],
+        { blendMode: "multiply", blendClippedElements },
+        SIZE,
+      ),
+      solidLayer("Paint", [255, 0, 0, 255], { clipping: true }, SIZE),
+    ]);
+  // Clipped layers blend into the base first, then the stack multiplies onto the canvas.
+  near(stack(true)(0, 0), [200, 0, 0, 255]);
+  // Otherwise the clipped layer keeps its own normal mode and covers the multiplied base.
+  near(stack(false)(0, 0), [255, 0, 0, 255]);
+});
+
+test("a hidden base hides its clipped layers, a hidden clipped layer is skipped", () => {
+  const hiddenBase = render([
+    background(),
+    { ...solidLayer("Base", [0, 0, 255, 255], {}, SIZE), hidden: true },
+    solidLayer("Paint", [255, 0, 0, 255], { clipping: true }, SIZE),
+  ]);
+  near(hiddenBase(0, 0), [200, 200, 200, 255]);
+
+  const hiddenPaint = render([
+    background(),
+    solidLayer("Base", [0, 0, 255, 255], {}, SIZE),
+    { ...solidLayer("Paint", [255, 0, 0, 255], { clipping: true }, SIZE), hidden: true },
+  ]);
+  near(hiddenPaint(0, 0), [0, 0, 255, 255]);
+});
+
+test("rows on both sides of a band boundary compose the same", () => {
+  const size = 300;
+  const layers = [
+    solidLayer("Background", [200, 200, 200, 255], {}, size),
+    solidLayer("Red", [255, 0, 0, 255], { rect: [0, 254, size, 258] }, size),
+  ];
+  const raster = renderDocument(fixtureDocument(layers, size));
+  const at = (y: number) => [...raster.data.subarray(y * size * 4, y * size * 4 + 4)];
+  near(at(253), [200, 200, 200, 255]);
+  near(at(255), [255, 0, 0, 255]);
+  near(at(256), [255, 0, 0, 255]);
+  near(at(257), [255, 0, 0, 255]);
+  near(at(258), [200, 200, 200, 255]);
+});

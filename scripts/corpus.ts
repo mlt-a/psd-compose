@@ -55,7 +55,7 @@ for await (const file of psdFiles(root)) {
         ? "inf"
         : result.psnr.toFixed(1);
     const missing = result.missing.map(({ feature, count }) => `${feature} x${count}`).join("; ");
-    const oracle = !result.available ? (result.caveat ?? "no preview") : (result.caveat ?? "ok");
+    const oracle = result.caveat ?? (result.available ? "ok" : "no preview");
     if (result.missing.length === 0 && result.available && !result.caveat) {
       clean++;
       if (result.psnr === null || result.psnr >= QUALITY_DB) cleanPassing++;

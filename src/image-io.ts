@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import type { Raster } from "./raster/buffer.ts";
 
-/** Writes a PNG, optionally scaled down to `width` (aspect ratio kept). */
+/** Writes a PNG, optionally resized to `width` (aspect ratio kept). */
 export async function writePng(path: string, raster: Raster, width?: number): Promise<void> {
   const pixels = Buffer.from(raster.data.buffer, raster.data.byteOffset, raster.data.byteLength);
   let image = sharp(pixels, {

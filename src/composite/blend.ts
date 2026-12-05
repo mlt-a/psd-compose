@@ -135,6 +135,8 @@ export function blendColors(
   return [out[0]!, out[1]!, out[2]!];
 }
 
+const scratch = { b: new Float32Array(3), s: new Float32Array(3), m: new Float32Array(3) };
+
 /**
  * Composites straight-color source pixels `[xa, xb)` of a row over a premultiplied backdrop row
  * (W3C general formula). With `atop` the backdrop alpha is kept: the source only paints where
@@ -149,9 +151,7 @@ export function blendRow(
   fn: BlendFn | undefined,
   atop: boolean,
 ): void {
-  const b = new Float32Array(3);
-  const s = new Float32Array(3);
-  const m = new Float32Array(3);
+  const { b, s, m } = scratch;
   for (let x = xa; x < xb; x++) {
     const i = x * 4;
     const as = src[i + 3]!;

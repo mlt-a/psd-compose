@@ -23,6 +23,7 @@ export function buildMask(layer: Layer): MaskPlane | undefined {
   // Density d pulls the mask towards fully visible: 1 - d * (1 - v).
   const lut = Float32Array.from({ length: 256 }, (_, v) => 1 - mask.density * (1 - v / 255));
   const image = mask.bounds ? maskImage(layer) : undefined;
+  const outside = mask.defaultColor;
   const plane: MaskPlane = image
     ? {
         left: mask.bounds!.left,
@@ -32,18 +33,9 @@ export function buildMask(layer: Layer): MaskPlane | undefined {
         data: image.data,
         stride: 4,
         lut,
-        outside: mask.defaultColor,
+        outside,
       }
-    : {
-        left: 0,
-        top: 0,
-        width: 0,
-        height: 0,
-        data: [],
-        stride: 1,
-        lut,
-        outside: mask.defaultColor,
-      };
+    : { left: 0, top: 0, width: 0, height: 0, data: [], stride: 1, lut, outside };
   return mask.feather > 0 && image ? feather(plane, mask.feather) : plane;
 }
 

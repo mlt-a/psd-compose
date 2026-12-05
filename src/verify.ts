@@ -23,6 +23,10 @@ export interface DocumentVerification {
  */
 export function verifyDocument(doc: PsdDocument): DocumentVerification {
   const missing = missingFeatures(doc.warnings);
+  if (doc.bitsPerChannel !== 8) {
+    const caveat = `${doc.bitsPerChannel}-bit documents are not rendered`;
+    return { available: false, caveat, psnr: null, maxError: 0, pixels: 0, missing };
+  }
   const preview = previewImage(doc);
   if (!preview) return { available: false, psnr: null, maxError: 0, pixels: 0, missing };
   // Some files store a blank white composite instead of the real one.
@@ -71,6 +75,7 @@ function coveringLayer(doc: PsdDocument): string | undefined {
   const plain =
     top &&
     !top.children &&
+    !top.clipping &&
     top.blendMode === "normal" &&
     top.opacity === 1 &&
     top.fillOpacity === 1 &&
@@ -85,9 +90,11 @@ function coveringLayer(doc: PsdDocument): string | undefined {
 }
 
 /** Warnings name the layer after the feature: `unsupported: curves adjustment on "Name"`. */
-export function missingFeatures(warnings: Warning[]): { feature: string; count: number }[] {
+function missingFeatures(warnings: Warning[]): { feature: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const { message } of warnings) {
+    // Text layers are drawn from their stored pixels: nothing is missing.
+    if (message.endsWith("(stored pixels used)")) continue;
     const feature = message.replace(/ on ".*"$/, "").replace(/ layer ".*?"/, " layer");
     counts.set(feature, (counts.get(feature) ?? 0) + 1);
   }

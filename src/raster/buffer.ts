@@ -16,10 +16,6 @@ export interface Raster {
 
 export const BAND_ROWS = 256;
 
-export function createBand(width: number, y0: number, rows: number): Band {
-  return { width, y0, rows, data: new Float32Array(width * rows * 4) };
-}
-
 /** Writes the band into `raster` as straight 8-bit RGBA. */
 export function storeBand(band: Band, raster: Raster): void {
   const { data, width, rows, y0 } = band;

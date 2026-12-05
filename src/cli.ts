@@ -63,7 +63,7 @@ async function main(argv: string[]): Promise<number> {
     );
     if (!values.out) throw new UsageError("render needs --out <png>");
     const width = values.width === undefined ? undefined : Number(values.width);
-    if (width !== undefined && !(Number.isInteger(width) && width > 0)) {
+    if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
       throw new UsageError("--width must be a positive integer");
     }
     const doc = await readPsdFile(file);

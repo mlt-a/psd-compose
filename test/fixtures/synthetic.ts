@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writePsdUint8Array } from "ag-psd";
-import type { BlendMode, Layer, LinkedFile, WarpStyle } from "ag-psd";
+import type { BlendMode, Layer, LinkedFile, PixelData, WarpStyle } from "ag-psd";
 import "../../src/psd/ag-runtime.ts";
 import { parsePsd } from "../../src/psd/read.ts";
 import type { PsdDocument } from "../../src/psd/model.ts";
@@ -87,8 +87,15 @@ export interface SolidOptions {
   opacity?: number;
   fillOpacity?: number;
   clipping?: boolean;
+  blendClippedElements?: boolean;
   /** A mask of one value over `rect`, with the value used outside it. */
-  mask?: { rect: [number, number, number, number]; value: number; defaultColor: number };
+  mask?: {
+    rect: [number, number, number, number];
+    value: number;
+    defaultColor: number;
+    density?: number;
+    feather?: number;
+  };
 }
 
 /** A pixel layer of one color. `size` is the document size, used for the default rect. */
@@ -110,6 +117,9 @@ export function solidLayer(
     opacity: options.opacity ?? 1,
     fillOpacity: options.fillOpacity ?? 1,
     clipping: options.clipping ?? false,
+    ...(options.blendClippedElements !== undefined && {
+      blendClippendElements: options.blendClippedElements,
+    }),
     imageData: pixels(right - left, bottom - top, rgba),
     ...(mask && {
       mask: {
@@ -118,6 +128,8 @@ export function solidLayer(
         right: mask.rect[2],
         bottom: mask.rect[3],
         defaultColor: mask.defaultColor,
+        ...(mask.density !== undefined && { userMaskDensity: mask.density }),
+        ...(mask.feather !== undefined && { userMaskFeather: mask.feather }),
         imageData: pixels(mask.rect[2] - mask.rect[0], mask.rect[3] - mask.rect[1], [
           mask.value,
           mask.value,
@@ -129,13 +141,17 @@ export function solidLayer(
   };
 }
 
-/** Writes and re-reads a PSD in memory, with pixels. */
-export function fixtureDocument(layers: Layer[], size = SIZE): PsdDocument {
+/** Writes and re-reads a PSD in memory, with pixels. `preview` is the stored flattened image. */
+export function fixtureDocument(
+  layers: Layer[],
+  size = SIZE,
+  preview: PixelData = pixels(size, size, [255, 255, 255, 255]),
+): PsdDocument {
   const bytes = writePsdUint8Array({
     width: size,
     height: size,
     children: layers,
-    imageData: pixels(size, size, [255, 255, 255, 255]),
+    imageData: preview,
   });
   return parsePsd(bytes);
 }

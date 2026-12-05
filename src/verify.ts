@@ -174,8 +174,8 @@ function isUniform(data: ArrayLike<number>): boolean {
   return true;
 }
 
-/** Name of the topmost visible layer when it is a plain opaque layer covering the document. */
-export function coveringLayer(doc: PsdDocument): string | undefined {
+/** The topmost visible layer when it is a plain layer spanning the document (pixels not read). */
+export function coverCandidate(doc: PsdDocument): Layer | undefined {
   const top = doc.layers.find((layer) => layer.visible);
   const { bounds } = top ?? {};
   const plain =
@@ -186,11 +186,18 @@ export function coveringLayer(doc: PsdDocument): string | undefined {
     top.opacity === 1 &&
     top.fillOpacity === 1 &&
     !(top.mask && !top.mask.disabled);
-  const image = top && layerImage(top);
-  if (!plain || !bounds || !image) return undefined;
+  if (!plain || !bounds) return undefined;
   if (bounds.left > 0 || bounds.top > 0 || bounds.right < doc.width || bounds.bottom < doc.height) {
     return undefined;
   }
+  return top;
+}
+
+/** Name of the topmost visible layer when it is a plain opaque layer covering the document. */
+export function coveringLayer(doc: PsdDocument): string | undefined {
+  const top = coverCandidate(doc);
+  const image = top && layerImage(top);
+  if (!top || !image) return undefined;
   for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 255) return undefined;
   return top.name;
 }

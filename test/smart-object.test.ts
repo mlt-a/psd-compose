@@ -149,7 +149,7 @@ test("a PNG inside an embedded PSD is decoded, and the PSD's warnings reach the 
   // The inner PNG covers the top-left quarter of the inner document, so 4 pixels of the outer one.
   const [r, g, b] = data.subarray((1 * width + 1) * 4, (1 * width + 1) * 4 + 3);
   assert.ok(r! > 230 && g! < 25 && b! < 25, `expected red, got ${[r, g, b]}`);
-  assert.ok(doc.warnings.some((w) => w.code === "blend-mode" && w.message.includes("Outer")));
+  assert.ok(doc.warnings.some((w) => w.code === "embedded" && w.message.includes("Outer")));
 });
 
 test("unreadable content falls back to the stored pixels with a warning", async () => {

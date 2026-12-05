@@ -1,3 +1,6 @@
+import { mkdtemp, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
@@ -57,11 +60,14 @@ test("an ambiguous selector fails and lists the candidates", async () => {
     placed("Logo", guid(1), [0, 0, 20, 20]),
     placed("Logo", guid(2), [30, 30, 50, 50]),
   ]);
-  await assert.rejects(doc.replaceSmartObject("Logo", "#ff0000"), (error: Error) => {
-    assert.ok(error instanceof SelectorError);
-    assert.match(error.message, /"Logo#1".*"Logo#2"/);
-    return true;
-  });
+  assert.throws(
+    () => doc.setVisible("Logo", false),
+    (error: Error) => {
+      assert.ok(error instanceof SelectorError);
+      assert.match(error.message, /"Logo#1".*"Logo#2"/);
+      return true;
+    },
+  );
 });
 
 test("an SVG without dimensions keeps its aspect ratio under contain", async () => {
@@ -109,4 +115,34 @@ test("hiding a covering layer renders the mock-up and drops the warning", async 
   doc.setVisible("Delete this layer", false);
   assert.deepEqual(pixel(doc.render(), 24, 24), [10, 20, 30, 255]);
   assert.ok(!doc.report().warnings.some((w) => w.code === "cover"));
+});
+
+test("fit cover fills the content and crops, stretch distorts", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#0000ff"/></svg>`;
+  const cover = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await cover.replaceSmartObject("Logo", svg, { fit: "cover" });
+  assert.deepEqual(pixel(cover.render(), 24, 8), [0, 0, 255, 255]);
+  const stretch = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await stretch.replaceSmartObject("Logo", svg, { fit: "stretch" });
+  assert.deepEqual(pixel(stretch.render(), 6, 6), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(stretch.render(), 42, 42), [0, 0, 255, 255]);
+});
+
+test("a JPEG export is resized to the requested width", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const path = join(await mkdtemp(join(tmpdir(), "calque-")), "out.jpg");
+  await doc.export(path, { format: "jpeg", width: 32 });
+  const bytes = await readFile(path);
+  assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8]);
+  const { default: sharp } = await import("sharp");
+  assert.equal((await sharp(bytes).metadata()).width, 32);
+});
+
+test("a replacement is refused when stored pixels are drawn", async () => {
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  const doc = await Document.open(path, { storedPixels: true });
+  await assert.rejects(doc.replaceSmartObject("Logo", "#ff0000"), /stored pixels/);
 });

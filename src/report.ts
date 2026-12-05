@@ -4,15 +4,6 @@ import type { Raster } from "./raster/buffer.ts";
 import { coveringLayer } from "./verify.ts";
 import type { DocumentVerification, LayerVerification } from "./verify.ts";
 
-export interface LayerSummary {
-  id: number;
-  name: string;
-  kind: Layer["kind"];
-  visible: boolean;
-  bounds?: Bounds;
-  children?: LayerSummary[];
-}
-
 export interface SmartObjectSummary {
   selector: string;
   id: number;
@@ -36,7 +27,6 @@ export interface Replacement {
 
 export interface DocumentReport {
   document: { width: number; height: number };
-  layers: LayerSummary[];
   smartObjects: SmartObjectSummary[];
   fills: { id: number; name: string; color: string }[];
   replacements: Replacement[];
@@ -81,22 +71,10 @@ export function buildReport(
   });
   return {
     document: { width: doc.width, height: doc.height },
-    layers: doc.layers.map(summarize),
     smartObjects,
     fills,
     replacements,
     warnings: [...doc.warnings, ...[coverWarning(doc)].filter((w) => w !== undefined)],
-  };
-}
-
-function summarize(layer: Layer): LayerSummary {
-  return {
-    id: layer.id,
-    name: layer.name,
-    kind: layer.kind,
-    visible: layer.visible,
-    ...(layer.bounds && { bounds: layer.bounds }),
-    ...(layer.children && { children: layer.children.map(summarize) }),
   };
 }
 

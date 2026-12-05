@@ -45,6 +45,10 @@ export class Document {
     source: string | Uint8Array,
     { fit = "contain" }: { fit?: Fit } = {},
   ): Promise<Replacement> {
+    // The stored pixels are the old content: a replacement would change nothing on screen.
+    if (this.#storedPixels) {
+      throw new Error("Cannot replace the content of a smart object when drawing stored pixels");
+    }
     const layer = resolveSelector(this.psd, selector);
     const smart = layer.smartObject!;
     const linked = new Set(smart.sharedWith);
@@ -71,7 +75,7 @@ export class Document {
         !(
           w.layerId !== undefined &&
           ids.has(w.layerId) &&
-          (w.code === "smart-object" || w.message.startsWith("embedded in "))
+          (w.code === "smart-object" || w.code === "embedded")
         ),
     );
     for (const message of warnings) {

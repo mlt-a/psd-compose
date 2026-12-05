@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { Document } from "./document.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { coverWarning, formatInspect, formatVerify } from "./report.ts";
-import { verifyDocument, verifyLayers } from "./verify.ts";
+import { coverCandidate, verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: calque <command> [options]
 
@@ -52,9 +52,9 @@ async function main(argv: string[]): Promise<number> {
   }
   if (command === "inspect") {
     const { values, file } = parse(rest, { json: { type: "boolean" } }, "inspect");
-    // Spotting a layer that covers the document needs its pixels.
-    const report = await readPsdFile(file);
-    const cover = coverWarning(report);
+    const report = await readPsdFile(file, { pixels: false });
+    // Only a plain layer spanning the document can cover it: read pixels just for that case.
+    const cover = coverCandidate(report) ? coverWarning(await readPsdFile(file)) : undefined;
     if (cover) report.warnings.push(cover);
     process.stdout.write(
       values.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInspect(report)}\n`,

@@ -10,11 +10,6 @@ function rawImage(raster: Raster, width?: number) {
   return width !== undefined && width !== raster.width ? image.resize({ width }) : image;
 }
 
-/** Writes a PNG, optionally resized to `width` (aspect ratio kept). */
-export async function writePng(path: string, raster: Raster, width?: number): Promise<void> {
-  await rawImage(raster, width).png().toFile(path);
-}
-
 /** Writes a PNG or a JPEG (transparency flattened onto white), resized to `width` if given. */
 export async function writeImage(
   path: string,
@@ -85,6 +80,8 @@ export async function rasterizeSource(
   const svg = isImage ? undefined : drawSvg(text, width, height, fit);
   const input = svg ? svg.pixels : bytes;
   const { data, info } = await sharp(input, svg && { raw: svg.raw })
+    // Photos carry their orientation in EXIF: draw them as they are shown.
+    .rotate()
     .ensureAlpha()
     .resize({
       width,

@@ -199,8 +199,8 @@ async function decodeImageContents(
         }
         linkEmbeddedDocument(doc, id, embedded);
         await decodeImageContents(embedded, psdPath, explicitMap);
-        return embedded.warnings.map(({ code, message }) => ({
-          code,
+        return embedded.warnings.map(({ message }) => ({
+          code: "embedded",
           layerId: owner.id,
           message: `embedded in "${owner.name}": ${message}`,
         }));

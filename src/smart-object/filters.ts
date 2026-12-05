@@ -5,7 +5,7 @@ import { SUPPORTED_FILTERS } from "../psd/read.ts";
 import { gaussianBlur } from "../raster/blur.ts";
 import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
-import { drawLattices } from "./draw.ts";
+import { drawLattices, marginBounds, premultiply, unpremultiply } from "./draw.ts";
 import type { Lattice, SmartObjectPixels } from "./draw.ts";
 import { homography, project, rectCorners } from "./homography.ts";
 import type { Point } from "./homography.ts";
@@ -40,6 +40,43 @@ export function unfilterable(layer: Layer): string | undefined {
   return undefined;
 }
 
+/** How far a displacement can move a pixel: a map value of 0 or 255 moves it by 128 * scale / 100. */
+const displaceReach = (scale: number) => Math.ceil((Math.abs(scale) * 128) / 100);
+
+/**
+ * How far outside the canvas the layer must be drawn for its filters to read all they need. The
+ * reaches of blur and displace add up along the list, read from the last filter to the first. A
+ * perspective warp reads the box of its source vertices. Never more than half the document: that
+ * is the farthest a perspective warp is known to pull content from.
+ */
+export function filterMargin(layer: Layer, canvas: { width: number; height: number }): number {
+  const cap = Math.ceil(Math.max(canvas.width, canvas.height) / 2);
+  let need = 0;
+  let margin = 0;
+  for (const filter of enabledFilters(layer).toReversed()) {
+    if (filter.type === "gaussian blur") {
+      const sigma = filter.filter.radius.value;
+      if (sigma > 0) need += Math.ceil(sigma * 3);
+    } else if (filter.type === "displace") {
+      const { horizontalScale, verticalScale } = filter.filter;
+      need += Math.max(displaceReach(horizontalScale), displaceReach(verticalScale));
+    } else if (filter.type === "perspective warp") {
+      const xs = filter.filter.vertices.map((v) => v.x.value);
+      const ys = filter.filter.vertices.map((v) => v.y.value);
+      const overhang = Math.max(
+        0,
+        -Math.min(...xs),
+        -Math.min(...ys),
+        Math.max(...xs) - canvas.width,
+        Math.max(...ys) - canvas.height,
+      );
+      need = Math.ceil(overhang);
+    }
+    margin = Math.max(margin, need);
+  }
+  return Math.min(margin, cap);
+}
+
 /**
  * Applies the smart filters, in order, to the layer as it sits in the document: the filters work
  * after the transformation, and on pixels that may lie up to `margin` outside the canvas. The
@@ -51,12 +88,7 @@ export function applyFilters(
   canvas: { width: number; height: number },
   margin: number,
 ): SmartObjectPixels {
-  const limit: Bounds = {
-    left: -margin,
-    top: -margin,
-    right: canvas.width + margin,
-    bottom: canvas.height + margin,
-  };
+  const limit = marginBounds(canvas, margin);
   let result = pixels;
   for (const filter of enabledFilters(layer)) {
     if (filter.type === "gaussian blur") {
@@ -106,24 +138,9 @@ function blur(pixels: SmartObjectPixels, sigma: number, limit: Bounds): SmartObj
   const bottom = Math.min(limit.bottom, bounds.bottom + grow);
   const width = right - left;
   const height = bottom - top;
-  const data = new Float32Array(width * height * 4);
-  for (let y = 0; y < image.height; y++) {
-    for (let x = 0; x < image.width; x++) {
-      const from = (y * image.width + x) * 4;
-      const alpha = image.data[from + 3]! / 255;
-      const to = ((bounds.top - top + y) * width + (bounds.left - left + x)) * 4;
-      for (let c = 0; c < 3; c++) data[to + c] = (image.data[from + c]! / 255) * alpha;
-      data[to + 3] = alpha;
-    }
-  }
+  const data = premultiply(image, width, height, bounds.left - left, bounds.top - top);
   gaussianBlur(data, width, height, sigma);
-  const out = new Uint8ClampedArray(width * height * 4);
-  for (let i = 0; i < out.length; i += 4) {
-    const alpha = data[i + 3]!;
-    if (alpha <= 0) continue;
-    for (let c = 0; c < 3; c++) out[i + c] = (data[i + c]! / alpha) * 255;
-    out[i + 3] = alpha * 255;
-  }
+  const out = unpremultiply(data);
   return { bounds: { left, top, right, bottom }, image: { width, height, data: out } };
 }
 
@@ -273,23 +290,21 @@ function displace(
   const { bounds, image } = pixels;
   if (image.width === 0 || image.height === 0) return pixels;
   const { horizontalScale, verticalScale } = filter;
-  const left = Math.max(limit.left, bounds.left - Math.ceil(Math.abs(horizontalScale)));
-  const top = Math.max(limit.top, bounds.top - Math.ceil(Math.abs(verticalScale)));
-  const right = Math.min(limit.right, bounds.right + Math.ceil(Math.abs(horizontalScale)));
-  const bottom = Math.min(limit.bottom, bounds.bottom + Math.ceil(Math.abs(verticalScale)));
+  const left = Math.max(limit.left, bounds.left - displaceReach(horizontalScale));
+  const top = Math.max(limit.top, bounds.top - displaceReach(verticalScale));
+  const right = Math.min(limit.right, bounds.right + displaceReach(horizontalScale));
+  const bottom = Math.min(limit.bottom, bounds.bottom + displaceReach(verticalScale));
   const width = right - left;
   const height = bottom - top;
-  const out = new Uint8ClampedArray(width * height * 4);
+  const layer = premultiply(image, image.width, image.height);
   // Premultiplied channel `c` of a layer pixel; outside the layer is transparent.
-  const texel = (x: number, y: number, c: number): number => {
-    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return 0;
-    const o = (y * image.width + x) * 4;
-    const alpha = image.data[o + 3]! / 255;
-    return c === 3 ? alpha : (image.data[o + c]! / 255) * alpha;
-  };
+  const texel = (x: number, y: number, c: number): number =>
+    x < 0 || y < 0 || x >= image.width || y >= image.height
+      ? 0
+      : layer[(y * image.width + x) * 4 + c]!;
   const mapAt = (position: number, extent: number, size: number) =>
     Math.min(size - 1, Math.max(0, Math.floor(((position + 0.5) / extent) * size)));
-  const mixed = [0, 0, 0, 0];
+  const premultiplied = new Float32Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     const my = mapAt(top + y, canvas.height, map.height);
     for (let x = 0; x < width; x++) {
@@ -300,19 +315,18 @@ function displace(
       const y0 = Math.floor(sy);
       const fx = sx - x0;
       const fy = sy - y0;
+      const o = (y * width + x) * 4;
       for (let c = 0; c < 4; c++) {
-        mixed[c] =
+        premultiplied[o + c] =
           texel(x0, y0, c) * (1 - fx) * (1 - fy) +
           texel(x0 + 1, y0, c) * fx * (1 - fy) +
           texel(x0, y0 + 1, c) * (1 - fx) * fy +
           texel(x0 + 1, y0 + 1, c) * fx * fy;
       }
-      const alpha = mixed[3]!;
-      if (alpha <= 0) continue;
-      const o = (y * width + x) * 4;
-      for (let c = 0; c < 3; c++) out[o + c] = (mixed[c]! / alpha) * 255;
-      out[o + 3] = alpha * 255;
     }
   }
-  return { bounds: { left, top, right, bottom }, image: { width, height, data: out } };
+  return {
+    bounds: { left, top, right, bottom },
+    image: { width, height, data: unpremultiply(premultiplied) },
+  };
 }

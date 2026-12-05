@@ -2,9 +2,9 @@ import type { Layer, PsdDocument, Quad } from "../psd/model.ts";
 import { placedData } from "../psd/pixels.ts";
 import type { Pyramid } from "../raster/sample.ts";
 import { contentOf, releaseContent } from "./content.ts";
-import { drawLattices } from "./draw.ts";
+import { drawLattices, marginBounds } from "./draw.ts";
 import type { SmartObjectPixels } from "./draw.ts";
-import { applyFilters, hasFilters, unfilterable } from "./filters.ts";
+import { applyFilters, filterMargin, hasFilters, unfilterable } from "./filters.ts";
 import { homography, project, rectCorners } from "./homography.ts";
 import { hullOf, identityGrid, isIdentity, meshGridOf, tessellate } from "./mesh.ts";
 import type { MeshGrid } from "./mesh.ts";
@@ -78,10 +78,11 @@ function compute(
   const { pyramid, width, height } = content;
   try {
     // Filters work on the layer as the document shows it, and may pull in content from outside
-    // the canvas: a perspective warp does.
-    const margin = hasFilters(layer) ? Math.ceil(Math.max(doc.width, doc.height) / 2) : 0;
+    // the canvas, as far as their own reach.
+    const filtered = hasFilters(layer);
+    const margin = filtered ? filterMargin(layer, doc) : 0;
     const pixels = warpToDocument(pyramid, width, height, grid, smart.quad, doc, margin);
-    return { pixels: margin ? applyFilters(layer, pixels, doc, margin) : pixels };
+    return { pixels: filtered ? applyFilters(layer, pixels, doc, margin) : pixels };
   } catch (error) {
     // A degenerate quad or hull has no homography: draw the stored pixels instead of failing.
     return { reason: error instanceof Error ? error.message : String(error) };
@@ -114,12 +115,7 @@ export function warpToDocument(
   /** How far outside the canvas the surface is drawn, in pixels. */
   margin = 0,
 ): SmartObjectPixels {
-  const limit = {
-    left: -margin,
-    top: -margin,
-    right: canvas.width + margin,
-    bottom: canvas.height + margin,
-  };
+  const limit = marginBounds(canvas, margin);
   const hull = hullOf(grid);
   const map = homography(rectCorners(hull.left, hull.top, hull.right, hull.bottom), quad);
   let mesh;

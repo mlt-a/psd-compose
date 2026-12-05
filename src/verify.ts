@@ -1,6 +1,7 @@
 import { composeBands, renderDocument } from "./composite/compose.ts";
 import type { ComposeOptions } from "./composite/compose.ts";
 import { applyMask, buildMask } from "./composite/mask.ts";
+import { buildVectorMask } from "./composite/vector-mask.ts";
 import type { MaskPlane } from "./composite/mask.ts";
 import { layerImage, previewImage } from "./psd/pixels.ts";
 import type { Bounds, Layer, PsdDocument, Warning } from "./psd/model.ts";
@@ -271,7 +272,7 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
     bottom: Math.min(doc.height, Math.max(sb.bottom, bounds.bottom)),
   };
   const planes = [layer, ...(ancestorsOf(doc.layers, layer) ?? [])]
-    .map(buildMask)
+    .flatMap((l) => [buildMask(l), buildVectorMask(l, doc.width, doc.height)])
     .filter((plane) => plane !== undefined);
   return {
     ...base,
@@ -308,13 +309,10 @@ export function comparePixels(
   let squares = 0;
   let maxError = 0;
   let pixels = 0;
-  const grids = [0, 1, 2, 3].map(() => new QuarterGrid(doc.width, doc.height));
-  const [oursRaw, theirsRaw, oursSeen, theirsSeen] = grids as [
-    QuarterGrid,
-    QuarterGrid,
-    QuarterGrid,
-    QuarterGrid,
-  ];
+  const oursRaw = new QuarterGrid(doc.width, doc.height);
+  const theirsRaw = new QuarterGrid(doc.width, doc.height);
+  const oursSeen = new QuarterGrid(doc.width, doc.height);
+  const theirsSeen = new QuarterGrid(doc.width, doc.height);
   const visible = new Float32Array(doc.width * 4);
   for (let y = region.top; y < region.bottom; y++) {
     visible.fill(1);

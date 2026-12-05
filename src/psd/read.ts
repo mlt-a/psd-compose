@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { readPsd } from "ag-psd";
 import type { Color, Layer as AgLayer, LayerEffectsInfo, PlacedLayer } from "ag-psd";
@@ -95,16 +95,19 @@ export interface ReadOptions {
 export async function readPsdFile(path: string, options: ReadOptions = {}): Promise<PsdDocument> {
   const doc = parsePsd(await readFile(path), options);
   if (options.pixels !== false) {
-    await decodeImageContents(doc);
-    await loadDisplacementMaps(doc, path, options.displacementMap);
+    await decodeImageContents(doc, path, options.displacementMap);
+  } else {
+    await loadDisplacementMaps(doc, path, options.displacementMap, false);
   }
   return doc;
 }
 
+/** With `decode` off, only checks that the map file exists: inspection does not need its pixels. */
 async function loadDisplacementMaps(
   doc: PsdDocument,
   psdPath: string,
   explicit: string | undefined,
+  decode: boolean,
 ): Promise<void> {
   const layers: Layer[] = [];
   walkLayers(doc.layers, (layer) => {
@@ -112,21 +115,32 @@ async function loadDisplacementMaps(
       layers.push(layer);
     }
   });
-  const found = await Promise.all(
+  const results = await Promise.all(
     layers.map(async (layer) => {
-      const named = placedData(layer)?.filter?.list.find((f) => f.type === "displace");
+      const list = placedData(layer)?.filter?.list ?? [];
+      const enabled = layer.smartObject?.filters;
+      const named = list.find((f, i) => f.type === "displace" && enabled?.[i]?.enabled);
       // The stored path is a Windows path from the author's machine: keep the file name.
       const stored = named?.type === "displace" ? named.filter.displacementFile?.path : undefined;
       const path =
         explicit ?? (stored && join(dirname(psdPath), basename(stored.replace(/\\/g, "/"))));
-      return { layer, path, map: path ? await loadMap(path) : undefined };
+      if (!path) return { layer, path, ok: false };
+      if (!decode)
+        return {
+          layer,
+          path,
+          ok: await access(path).then(
+            () => true,
+            () => false,
+          ),
+        };
+      const map = await loadMap(path);
+      if (map) linkDisplacementMap(layer, map);
+      return { layer, path, ok: !!map };
     }),
   );
-  for (const { layer, path, map } of found) {
-    if (map) {
-      linkDisplacementMap(layer, map);
-      continue;
-    }
+  for (const { layer, path, ok } of results) {
+    if (ok) continue;
     const where = path ? ` (no displacement map at ${path})` : "";
     const message = `unsupported: displace filter on "${layer.name}"${where}`;
     warn(doc.warnings, "filter", message, layer.id);
@@ -156,9 +170,14 @@ async function loadMap(path: string): Promise<Raster | undefined> {
 /**
  * PNG and JPEG contents decode asynchronously, so the sync compositor finds them ready. Embedded
  * PSDs are parsed here too, to reach the images they embed in turn. Their warnings go up to the
- * layer that embeds them.
+ * layer that embeds them. Displacement maps are looked up next to the top-level PSD, nested ones
+ * included.
  */
-async function decodeImageContents(doc: PsdDocument): Promise<void> {
+async function decodeImageContents(
+  doc: PsdDocument,
+  psdPath: string,
+  explicitMap: string | undefined,
+): Promise<void> {
   const owners = new Map<string, Layer>();
   walkLayers(doc.layers, (layer) => {
     if (layer.smartObject && !owners.has(layer.smartObject.sourceId)) {
@@ -179,7 +198,7 @@ async function decodeImageContents(doc: PsdDocument): Promise<void> {
           return [];
         }
         linkEmbeddedDocument(doc, id, embedded);
-        await decodeImageContents(embedded);
+        await decodeImageContents(embedded, psdPath, explicitMap);
         return embedded.warnings.map(({ code, message }) => ({
           code,
           layerId: owner.id,
@@ -194,6 +213,7 @@ async function decodeImageContents(doc: PsdDocument): Promise<void> {
     }),
   );
   doc.warnings.push(...found.flat());
+  await loadDisplacementMaps(doc, psdPath, explicitMap, true);
 }
 
 export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}): PsdDocument {
@@ -425,6 +445,20 @@ function smartObjectOf(
     warn(warnings, "filter", `approximate: smart filter mask ignored on "${name}"`, layerId);
   }
   for (const [i, filter] of (placed.filter?.list ?? []).entries()) {
+    if (
+      filters[i]!.enabled &&
+      filter.type === "displace" &&
+      filter.filter.displacementMap === "tile"
+    ) {
+      warn(warnings, "filter", `approximate: displace map tiling ignored on "${name}"`, layerId);
+    }
+    if (
+      filters[i]!.enabled &&
+      filter.type === "displace" &&
+      filter.filter.undefinedAreas === "wrap around"
+    ) {
+      warn(warnings, "filter", `approximate: displace wrap around ignored on "${name}"`, layerId);
+    }
     if (filters[i]!.enabled && filter.type === "perspective warp") {
       if (quadsArea(filter.filter) < PERSPECTIVE_COVERAGE * polygonArea(quad)) {
         const message = `approximate: perspective warp outside its quads on "${name}"`;

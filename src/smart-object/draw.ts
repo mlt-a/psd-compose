@@ -30,6 +30,49 @@ const SUPERSAMPLE = 2;
  */
 const LOD_BIAS = -0.5;
 
+/** The document rectangle grown by `margin` on every side. */
+export function marginBounds(canvas: { width: number; height: number }, margin: number): Bounds {
+  return {
+    left: -margin,
+    top: -margin,
+    right: canvas.width + margin,
+    bottom: canvas.height + margin,
+  };
+}
+
+/** Premultiplied float RGBA of a straight 8-bit image, placed at (`dx`, `dy`) in a `width` by `height` buffer. */
+export function premultiply(
+  image: SmartObjectPixels["image"],
+  width: number,
+  height: number,
+  dx = 0,
+  dy = 0,
+): Float32Array {
+  const data = new Float32Array(width * height * 4);
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const from = (y * image.width + x) * 4;
+      const alpha = image.data[from + 3]! / 255;
+      const to = ((y + dy) * width + x + dx) * 4;
+      for (let c = 0; c < 3; c++) data[to + c] = (image.data[from + c]! / 255) * alpha;
+      data[to + 3] = alpha;
+    }
+  }
+  return data;
+}
+
+/** Straight 8-bit RGBA from premultiplied float RGBA. */
+export function unpremultiply(data: Float32Array): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(data.length);
+  for (let i = 0; i < out.length; i += 4) {
+    const alpha = data[i + 3]!;
+    if (alpha <= 0) continue;
+    for (let c = 0; c < 3; c++) out[i + c] = (data[i + c]! / alpha) * 255;
+    out[i + 3] = alpha * 255;
+  }
+  return out;
+}
+
 const emptyImage = () => ({ width: 0, height: 0, data: new Uint8ClampedArray(0) });
 
 /**

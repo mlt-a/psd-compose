@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Filter, Layer as AgLayer } from "ag-psd";
 import { gaussianBlur } from "../src/raster/blur.ts";
+import { renderDocument } from "../src/composite/compose.ts";
 import { readPsdFile } from "../src/psd/read.ts";
+import { unrenderable } from "../src/smart-object/render.ts";
 import { notchTriangles, perspectiveWarp } from "../src/smart-object/filters.ts";
 import type { PerspectiveWarp } from "../src/smart-object/filters.ts";
 import { smartObjectLayer, writeFixture } from "./fixtures/synthetic.ts";
@@ -151,50 +154,100 @@ test("an edge vertex whose two free edges are offset by 2 px is not a notch", ()
   }
 });
 
+/** Warnings of a smart object with the given smart filters, read from a written fixture. */
+async function warningsOf(
+  list: Filter[],
+  extra: Partial<AgLayer> = {},
+  maskEnabled = true,
+): Promise<string[]> {
+  const layer = smartObjectLayer("Logo", { sourceId: "00000000-0000-4000-8000-000000000001" });
+  layer.placedLayer!.filter = {
+    enabled: true,
+    validAtPosition: true,
+    maskEnabled,
+    maskLinked: true,
+    maskExtendWithWhite: false,
+    list,
+  };
+  Object.assign(layer, extra);
+  const doc = await readPsdFile(await writeFixture([layer]), { pixels: true });
+  return doc.warnings.map((w) => w.message);
+}
+
+const filterOf = (type: Filter["type"], filter: object) =>
+  ({
+    type,
+    name: type,
+    opacity: 1,
+    blendMode: "normal",
+    enabled: true,
+    hasOptions: true,
+    foregroundColor: { r: 0, g: 0, b: 0 },
+    backgroundColor: { r: 255, g: 255, b: 255 },
+    filter,
+  }) as Filter;
+
 test("the perspective warp reports the area its quads leave out, and only then", async () => {
   const vertices = grid([0, 8, 16], [0, 8, 16]);
-  const warned = async (quads: number[][]) => {
-    const layer = smartObjectLayer("Logo", { sourceId: "00000000-0000-4000-8000-000000000001" });
-    layer.placedLayer!.filter = {
-      enabled: true,
-      validAtPosition: true,
-      maskEnabled: true,
-      maskLinked: true,
-      maskExtendWithWhite: false,
-      list: [
-        {
-          type: "perspective warp",
-          name: "Perspective Warp",
-          opacity: 1,
-          blendMode: "normal",
-          enabled: true,
-          hasOptions: true,
-          foregroundColor: { r: 0, g: 0, b: 0 },
-          backgroundColor: { r: 255, g: 255, b: 255 },
-          filter: { quads, vertices, warpedVertices: vertices },
-        },
-      ],
-    };
-    const doc = await readPsdFile(await writeFixture([layer]), { pixels: false });
-    return doc.warnings.map((w) => w.message);
-  };
+  const warned = (quads: number[][]) =>
+    warningsOf([filterOf("perspective warp", { quads, vertices, warpedVertices: vertices })]);
   const message = 'approximate: perspective warp outside its quads on "Logo"';
-  assert.ok(
-    (
-      await warned([
-        [0, 1, 4, 3],
-        [1, 2, 5, 4],
-        [4, 5, 8, 7],
-      ])
-    ).includes(message),
-  );
   const tiled = [
     [0, 1, 4, 3],
     [1, 2, 5, 4],
     [4, 5, 8, 7],
     [3, 4, 7, 6],
   ];
+  assert.ok((await warned(tiled.slice(0, 3))).includes(message));
   assert.ok(!(await warned(tiled)).includes(message));
+});
+
+test("a displace filter without its map is reported, and a filter mask is said to be ignored", async () => {
+  const displace = filterOf("displace", {
+    horizontalScale: 10,
+    verticalScale: 10,
+    displacementMap: "stretch to fit",
+    undefinedAreas: "repeat edge pixels",
+    displacementFile: { signature: "8BIM", path: "C:\\nowhere\\map.psd" },
+  });
+  const warnings = await warningsOf([displace]);
+  assert.ok(warnings.some((m) => m.startsWith('unsupported: displace filter on "Logo"')));
+  assert.ok(!warnings.some((m) => m.includes("filter mask")));
+
+  const blur = filterOf("gaussian blur", { radius: { value: 2, units: "Pixels" } });
+  const mask = { filterMask: { colorSpace: { r: 0, g: 0, b: 0 }, opacity: 1 } };
+  const masked = await warningsOf([blur], mask);
+  assert.ok(masked.includes('approximate: smart filter mask ignored on "Logo"'));
+  const off = await warningsOf([blur], mask, false);
+  assert.ok(!off.some((m) => m.includes("filter mask")));
+});
+
+test("a displace filter without its map keeps the stored pixels of the layer", async () => {
+  const displace = filterOf("displace", {
+    horizontalScale: 10,
+    verticalScale: 10,
+    displacementMap: "stretch to fit",
+    undefinedAreas: "repeat edge pixels",
+    displacementFile: { signature: "8BIM", path: "C:\\nowhere\\map.psd" },
+  });
+  const layer = smartObjectLayer("Logo", { sourceId: "00000000-0000-4000-8000-000000000001" });
+  layer.placedLayer!.filter = {
+    enabled: true,
+    validAtPosition: true,
+    maskEnabled: true,
+    maskLinked: true,
+    maskExtendWithWhite: false,
+    list: [displace],
+  };
+  const doc = await readPsdFile(await writeFixture([layer]));
+  const [smart] = doc.layers;
+  assert.equal(unrenderable(smart!), "the displacement map is not available");
+  const raster = renderDocument(doc);
+  const at = (x: number, y: number) =>
+    Array.from(raster.data.subarray((y * raster.width + x) * 4, (y * raster.width + x) * 4 + 4));
+  // The 16 px layer of the fixture is drawn as stored (10, 20, 30), not recomputed.
+  assert.deepEqual(at(5, 5), [10, 20, 30, 255]);
+  assert.ok(!doc.warnings.some((w) => w.code === "smart-object"));
 });
 
 function unit(value: number) {

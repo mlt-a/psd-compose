@@ -63,3 +63,25 @@ export function resolveSelector(doc: PsdDocument, selector: string): Layer {
   const available = objects.map((layer) => `"${layer.selector}"`).join(", ") || "none";
   throw new SelectorError(`No smart object matches "${selector}". Available: ${available}`);
 }
+
+/**
+ * Finds any layer, group or not, by `id:<n>`, smart object selector or name. A name shared by
+ * several layers is an error that lists them.
+ */
+export function resolveLayer(doc: PsdDocument, selector: string): Layer {
+  const all: Layer[] = [];
+  walkLayers(doc.layers, (layer) => all.push(layer));
+  const byId = /^id:(\d+)$/.exec(selector);
+  if (byId) {
+    const found = all.find((layer) => layer.id === Number(byId[1]));
+    if (!found) throw new SelectorError(`No layer with ${selector}`);
+    return found;
+  }
+  const matches = all.filter((layer) => layer.selector === selector || layer.name === selector);
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) {
+    const candidates = matches.map((l) => `"${l.selector ?? l.name}" (id:${l.id})`).join(", ");
+    throw new SelectorError(`Ambiguous selector "${selector}", use one of: ${candidates}`);
+  }
+  throw new SelectorError(`No layer matches "${selector}"`);
+}

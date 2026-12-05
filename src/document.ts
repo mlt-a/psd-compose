@@ -1,0 +1,115 @@
+import { renderDocument } from "./composite/compose.ts";
+import { rasterizeSource, writeImage } from "./image-io.ts";
+import type { Fit } from "./image-io.ts";
+import type { PsdDocument } from "./psd/model.ts";
+import { linkDecodedImage } from "./psd/pixels.ts";
+import { readPsdFile } from "./psd/read.ts";
+import { resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
+import { buildReport } from "./report.ts";
+import type { DocumentReport, Replacement } from "./report.ts";
+import type { Raster } from "./raster/buffer.ts";
+import { invalidateContent } from "./smart-object/content.ts";
+import { invalidateRender, unrenderable } from "./smart-object/render.ts";
+
+export interface OpenOptions {
+  /** File read by displace filters, when the PSD does not carry it. */
+  displacementMap?: string;
+  /** Draw smart objects from the pixels Photoshop stored, not from their content. */
+  storedPixels?: boolean;
+}
+
+/** A PSD open for editing: operations change it in memory, and nothing writes back to the file. */
+export class Document {
+  readonly psd: PsdDocument;
+  readonly #storedPixels: boolean;
+  readonly #replacements: Replacement[] = [];
+  #raster: Raster | undefined;
+
+  private constructor(psd: PsdDocument, storedPixels: boolean) {
+    this.psd = psd;
+    this.#storedPixels = storedPixels;
+  }
+
+  static async open(path: string, options: OpenOptions = {}): Promise<Document> {
+    const psd = await readPsdFile(path, { displacementMap: options.displacementMap });
+    return new Document(psd, !!options.storedPixels);
+  }
+
+  /**
+   * Replaces the content of a smart object. The source is drawn at the size of the content, so
+   * that the placement (perspective, mesh) applies to it as to the original. Layers that share
+   * the source change together: the result lists them.
+   */
+  async replaceSmartObject(
+    selector: string,
+    source: string | Uint8Array,
+    { fit = "contain" }: { fit?: Fit } = {},
+  ): Promise<Replacement> {
+    const layer = resolveSelector(this.psd, selector);
+    const smart = layer.smartObject!;
+    const linked = new Set(smart.sharedWith);
+    const affected = smartObjects(this.psd).filter((l) => l === layer || linked.has(l.id));
+    // A layer drawn from its stored pixels would keep the old content: refuse, do not skip it.
+    for (const l of affected) {
+      const why = unrenderable(l);
+      if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
+    }
+    const width = Math.round(smart.contentWidth);
+    const height = Math.round(smart.contentHeight);
+    if (width < 1 || height < 1) {
+      throw new Error(`Cannot replace the content of "${layer.selector}": its size is unknown`);
+    }
+    const { raster, warnings } = await rasterizeSource(source, width, height, fit);
+
+    linkDecodedImage(this.psd, smart.sourceId, raster);
+    invalidateContent(this.psd, smart.sourceId);
+    const ids = new Set(affected.map((l) => l.id));
+    for (const l of affected) invalidateRender(l);
+    // What was said about the old content no longer applies.
+    this.psd.warnings = this.psd.warnings.filter(
+      (w) =>
+        !(
+          w.layerId !== undefined &&
+          ids.has(w.layerId) &&
+          (w.code === "smart-object" || w.message.startsWith("embedded in "))
+        ),
+    );
+    for (const message of warnings) {
+      this.psd.warnings.push({
+        code: "source",
+        layerId: layer.id,
+        message: `${message} on "${layer.name}"`,
+      });
+    }
+    this.#raster = undefined;
+    const replacement = {
+      selector,
+      affectedLayers: affected.map((l) => ({ id: l.id, selector: l.selector ?? `id:${l.id}` })),
+    };
+    this.#replacements.push(replacement);
+    return replacement;
+  }
+
+  /** Shows or hides any layer, group or not. A hidden group hides its children. */
+  setVisible(selector: string, visible: boolean): void {
+    resolveLayer(this.psd, selector).visible = visible;
+    this.#raster = undefined;
+  }
+
+  /** The composite of the document in its current state. */
+  render(): Raster {
+    this.#raster ??= renderDocument(this.psd, { storedPixels: this.#storedPixels });
+    return this.#raster;
+  }
+
+  async export(
+    path: string,
+    { format = "png", width }: { format?: "png" | "jpeg"; width?: number } = {},
+  ): Promise<void> {
+    await writeImage(path, this.render(), { format, width });
+  }
+
+  report(): DocumentReport {
+    return buildReport(this.psd, this.render(), this.#replacements);
+  }
+}

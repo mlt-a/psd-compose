@@ -1,14 +1,29 @@
+import { readFile } from "node:fs/promises";
+import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
+import type { CreateRaw } from "sharp";
 import type { Raster } from "./raster/buffer.ts";
+
+function rawImage(raster: Raster, width?: number) {
+  const pixels = Buffer.from(raster.data.buffer, raster.data.byteOffset, raster.data.byteLength);
+  const image = sharp(pixels, { raw: { width: raster.width, height: raster.height, channels: 4 } });
+  return width !== undefined && width !== raster.width ? image.resize({ width }) : image;
+}
 
 /** Writes a PNG, optionally resized to `width` (aspect ratio kept). */
 export async function writePng(path: string, raster: Raster, width?: number): Promise<void> {
-  const pixels = Buffer.from(raster.data.buffer, raster.data.byteOffset, raster.data.byteLength);
-  let image = sharp(pixels, {
-    raw: { width: raster.width, height: raster.height, channels: 4 },
-  });
-  if (width !== undefined && width !== raster.width) image = image.resize({ width });
-  await image.png().toFile(path);
+  await rawImage(raster, width).png().toFile(path);
+}
+
+/** Writes a PNG or a JPEG (transparency flattened onto white), resized to `width` if given. */
+export async function writeImage(
+  path: string,
+  raster: Raster,
+  { format, width }: { format: "png" | "jpeg"; width?: number },
+): Promise<void> {
+  const image = rawImage(raster, width);
+  if (format === "png") await image.png().toFile(path);
+  else await image.flatten({ background: "#ffffff" }).jpeg({ quality: 92 }).toFile(path);
 }
 
 export type ImageFormat = "psd" | "png" | "jpeg";
@@ -31,4 +46,100 @@ export async function decodeImage(data: Uint8Array): Promise<Raster> {
     .toBuffer({ resolveWithObject: true });
   const bytes = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
   return { width: info.width, height: info.height, data: bytes };
+}
+
+export type Fit = "contain" | "cover" | "stretch";
+
+const SHARP_FIT = { contain: "contain", cover: "cover", stretch: "fill" } as const;
+
+export interface RasterizedSource {
+  raster: Raster;
+  warnings: string[];
+}
+
+/**
+ * Draws a replacement source at `width` by `height`. A source is a `#rrggbb` color, SVG text,
+ * the path of an SVG, PNG or JPEG file, or the bytes of one of those files.
+ */
+export async function rasterizeSource(
+  source: string | Uint8Array,
+  width: number,
+  height: number,
+  fit: Fit,
+): Promise<RasterizedSource> {
+  if (typeof source === "string" && /^#[0-9a-f]{6}$/i.test(source.trim())) {
+    return { raster: solid(source.trim(), width, height), warnings: [] };
+  }
+  const bytes =
+    typeof source !== "string"
+      ? source
+      : source.trimStart().startsWith("<")
+        ? Buffer.from(source)
+        : await readFile(source);
+  const format = sniffFormat(bytes);
+  const isImage = format === "png" || format === "jpeg";
+  const text = isImage ? "" : Buffer.from(bytes).toString("utf8");
+  if (!isImage && !/<svg[\s>]/.test(text)) {
+    throw new Error("the source is not a #rrggbb color, an SVG, a PNG or a JPEG image");
+  }
+  const svg = isImage ? undefined : drawSvg(text, width, height, fit);
+  const input = svg ? svg.pixels : bytes;
+  const { data, info } = await sharp(input, svg && { raw: svg.raw })
+    .ensureAlpha()
+    .resize({
+      width,
+      height,
+      fit: SHARP_FIT[fit],
+      background: { r: 0, g: 0, b: 0, alpha: 0 },
+    })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const raster = {
+    width: info.width,
+    height: info.height,
+    data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength),
+  };
+  return { raster, warnings: svg?.warnings ?? [] };
+}
+
+function solid(hex: string, width: number, height: number): Raster {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < data.length; i += 4) data.set([r!, g!, b!, 255], i);
+  return { width, height, data };
+}
+
+/**
+ * Rasterizes an SVG at the scale the fit needs, so that it is drawn sharp and not enlarged
+ * afterwards. System fonts are off: the result must not depend on the machine.
+ */
+function drawSvg(text: string, width: number, height: number, fit: Fit) {
+  const font = { loadSystemFonts: false };
+  const natural = new Resvg(text, { font });
+  const scale = {
+    contain: Math.min(width / natural.width, height / natural.height),
+    cover: Math.max(width / natural.width, height / natural.height),
+    stretch: width / natural.width,
+  }[fit];
+  const target = Math.max(1, Math.round(natural.width * scale));
+  const image = new Resvg(text, { font, fitTo: { mode: "width", value: target } }).render();
+  const warnings = /<text[\s>]/.test(text)
+    ? ["approximate: SVG text is not drawn, convert it to paths"]
+    : [];
+  return {
+    pixels: unpremultiply(image.pixels),
+    raw: { width: image.width, height: image.height, channels: 4 } as CreateRaw,
+    warnings,
+  };
+}
+
+/** resvg returns premultiplied RGBA. */
+function unpremultiply(pixels: Buffer): Buffer {
+  const out = Buffer.from(pixels);
+  for (let i = 0; i < out.length; i += 4) {
+    const a = out[i + 3]!;
+    if (a === 0 || a === 255) continue;
+    for (let c = 0; c < 3; c++) out[i + c] = Math.min(255, Math.round((out[i + c]! * 255) / a));
+  }
+  return out;
 }

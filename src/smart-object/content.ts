@@ -40,6 +40,11 @@ export function releaseContent(doc: PsdDocument, smart: SmartObjectInfo): void {
   if (entry && --entry.remaining <= 0) sources?.delete(smart.sourceId);
 }
 
+/** Forgets the cached content of a source: the next render reads it again. */
+export function invalidateContent(doc: PsdDocument, sourceId: string): void {
+  cache.get(doc)?.delete(sourceId);
+}
+
 function load(doc: PsdDocument, sourceId: string, render: DocumentRenderer): Content {
   try {
     const raster = rasterOf(doc, sourceId, render);

@@ -21,6 +21,7 @@
     "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "ag-psd": "^34.2.3",
     "sharp": "^0.35.6"
   },

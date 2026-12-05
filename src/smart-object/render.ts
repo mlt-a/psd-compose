@@ -60,6 +60,11 @@ export function renderSmartObject(
   return render;
 }
 
+/** Drops the memoized render of a layer, after its content was replaced. */
+export function invalidateRender(layer: Layer): void {
+  renders.delete(layer);
+}
+
 function compute(
   doc: PsdDocument,
   layer: Layer,

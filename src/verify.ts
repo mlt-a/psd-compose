@@ -175,7 +175,7 @@ function isUniform(data: ArrayLike<number>): boolean {
 }
 
 /** Name of the topmost visible layer when it is a plain opaque layer covering the document. */
-function coveringLayer(doc: PsdDocument): string | undefined {
+export function coveringLayer(doc: PsdDocument): string | undefined {
   const top = doc.layers.find((layer) => layer.visible);
   const { bounds } = top ?? {};
   const plain =

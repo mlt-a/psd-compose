@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { renderDocument } from "./composite/compose.ts";
-import { writePng } from "./image-io.ts";
+import { Document } from "./document.ts";
 import { readPsdFile } from "./psd/read.ts";
-import { formatInspect, formatVerify } from "./report.ts";
+import { coverWarning, formatInspect, formatVerify } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: calque <command> [options]
 
 Commands:
   inspect <psd> [--json]   List layers, smart objects, selectors and warnings
-  render <psd> --out <png> [--width N] [--stored-pixels] [--displacement-map <file>]
-                           Compose the layers and write a PNG
+  render <psd> --out <png> [--width N] [--replace "<smart object>=<source>" ...]
+         [--fit contain|cover|stretch] [--hide <layer> ...] [--stored-pixels]
+         [--displacement-map <file>]
+                           Compose the layers and write a PNG (or a JPEG for a .jpg path),
+                           then print a JSON report on stdout
   verify <psd> [--json] [--stored-pixels] [--displacement-map <file>]
                            Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
+
+A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
+smart object content (see "content" in inspect). A layer is a name, name#n or id:<n>.
 
 Smart objects are recomputed from their content. --stored-pixels draws the pixels Photoshop
 stored instead. A displace filter stores the path of its map, not the map: it is read next to
@@ -47,7 +52,10 @@ async function main(argv: string[]): Promise<number> {
   }
   if (command === "inspect") {
     const { values, file } = parse(rest, { json: { type: "boolean" } }, "inspect");
-    const report = await readPsdFile(file, { pixels: false });
+    // Spotting a layer that covers the document needs its pixels.
+    const report = await readPsdFile(file);
+    const cover = coverWarning(report);
+    if (cover) report.warnings.push(cover);
     process.stdout.write(
       values.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInspect(report)}\n`,
     );
@@ -79,6 +87,9 @@ async function main(argv: string[]): Promise<number> {
       {
         out: { type: "string" },
         width: { type: "string" },
+        replace: { type: "string", multiple: true },
+        hide: { type: "string", multiple: true },
+        fit: { type: "string" },
         "stored-pixels": { type: "boolean" },
         "displacement-map": { type: "string" },
       },
@@ -89,15 +100,36 @@ async function main(argv: string[]): Promise<number> {
     if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
       throw new UsageError("--width must be a positive integer");
     }
-    const doc = await readPsdFile(file, { displacementMap: values["displacement-map"] });
-    const raster = renderDocument(doc, { storedPixels: values["stored-pixels"] });
-    await writePng(values.out, raster, width);
-    const outWidth = width ?? raster.width;
+    const fit = values.fit ?? "contain";
+    if (fit !== "contain" && fit !== "cover" && fit !== "stretch") {
+      throw new UsageError("--fit must be contain, cover or stretch");
+    }
+    const replacements = (values.replace ?? []).map((spec) => {
+      const at = spec.indexOf("=");
+      if (at < 1 || at === spec.length - 1) {
+        throw new UsageError(`--replace takes "<smart object>=<source>", got "${spec}"`);
+      }
+      return [spec.slice(0, at), spec.slice(at + 1)] as const;
+    });
+    const doc = await Document.open(file, {
+      displacementMap: values["displacement-map"],
+      storedPixels: values["stored-pixels"],
+    });
+    for (const layer of values.hide ?? []) doc.setVisible(layer, false);
+    for (const [selector, source] of replacements) {
+      // In order: a later replacement of a shared source wins.
+      // oxlint-disable-next-line no-await-in-loop
+      await doc.replaceSmartObject(selector, source, { fit });
+    }
+    const format = /\.jpe?g$/i.test(values.out) ? "jpeg" : "png";
+    await doc.export(values.out, { format, width });
+    const { width: docWidth, height: docHeight } = doc.psd;
+    const outWidth = width ?? docWidth;
     const report = {
       out: values.out,
       width: outWidth,
-      height: Math.round((raster.height * outWidth) / raster.width),
-      warnings: doc.warnings,
+      height: Math.round((docHeight * outWidth) / docWidth),
+      ...doc.report(),
     };
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return 0;

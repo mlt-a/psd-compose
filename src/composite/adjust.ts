@@ -42,7 +42,10 @@ function curves(channels: CurvesAdjustmentChannel[] = [], values?: number[][]): 
  * 0..255 scale. Fewer than two points is the identity.
  */
 export function curveLut(points: CurvesAdjustmentChannel): Float32Array {
-  const sorted = points.toSorted((a, b) => a.input - b.input);
+  // Two points on the same input would divide by zero in the spline: the later one wins.
+  const sorted = [...new Map(points.map((p) => [p.input, p])).values()].sort(
+    (a, b) => a.input - b.input,
+  );
   const lut = new Float32Array(256);
   if (sorted.length < 2) {
     for (let i = 0; i < 256; i++) lut[i] = i / 255;
@@ -111,7 +114,8 @@ function vibrance(amount: number, saturation: number): RowAdjustment {
       gain += (amount / 100) * (amount >= 0 ? 1 - sat : sat) * (1 - 0.5 * skinWeight(r, g, b));
       const mean = (r + g + b) / 3;
       for (let c = 0; c < 3; c++) {
-        row[i + c] = Math.min(1, Math.max(0, mean + (row[i + c]! - mean) * (1 + gain)));
+        // A gain below -1 would invert the colors around the gray: stop at no color.
+        row[i + c] = Math.min(1, Math.max(0, mean + (row[i + c]! - mean) * Math.max(0, 1 + gain)));
       }
     }
   };

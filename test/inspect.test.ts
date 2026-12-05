@@ -100,3 +100,26 @@ test("smart objects inside groups are found and listed in panel order", async ()
   );
   assert.equal(resolveSelector(doc, "Inner").name, "Inner");
 });
+
+test("a vector mask the compositor approximates is reported as a warning", async () => {
+  const knot = (x: number, y: number) => ({ linked: false, points: [x, y, x, y, x, y] });
+  const layer = {
+    ...pixelLayer("Shape"),
+    vectorMask: {
+      paths: [
+        { open: false, fillRule: "even-odd" as const, knots: [knot(0, 0), knot(4, 0), knot(4, 4)] },
+        { open: true, fillRule: "non-zero" as const, knots: [knot(0, 0), knot(4, 4)] },
+      ],
+    },
+  };
+  const doc = await readPsdFile(await writeFixture([layer]), { pixels: false });
+  assert.deepEqual(
+    doc.warnings.map(({ code, message }) => ({ code, message })),
+    [
+      {
+        code: "vector-mask",
+        message: 'approximate: vector mask even-odd fill rule, open path on "Shape"',
+      },
+    ],
+  );
+});

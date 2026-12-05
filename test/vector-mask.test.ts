@@ -57,3 +57,30 @@ test("an inverted vector mask hides the inside", () => {
   assert.deepEqual([...out.subarray((3 * SIZE + 3) * 4, (3 * SIZE + 3) * 4 + 3)], [255, 255, 255]);
   assert.deepEqual([...out.subarray(0, 3)], [255, 0, 0]);
 });
+
+test("a later path subtracts or intersects with the first", () => {
+  const at = (out: Uint8ClampedArray | Uint8Array, x: number) => out[(3 * SIZE + x) * 4 + 1];
+  const masked = (operation: "subtract" | "intersect") =>
+    render({
+      ...solidLayer("Red", [255, 0, 0, 255], {}, SIZE),
+      vectorMask: { paths: [rectangle(1, 1, 6, 6), { ...rectangle(3, 1, 8, 6), operation }] },
+    });
+  // Green stays 255 where the white background shows, 0 where red does.
+  const subtracted = masked("subtract");
+  assert.deepEqual([at(subtracted, 2), at(subtracted, 4)], [0, 255]);
+  const intersected = masked("intersect");
+  assert.deepEqual([at(intersected, 2), at(intersected, 4)], [255, 0]);
+});
+
+test("a mask that starts with all pixels keeps what lies outside its paths", () => {
+  const out = render({
+    ...solidLayer("Red", [255, 0, 0, 255], {}, SIZE),
+    vectorMask: {
+      paths: [{ ...rectangle(2, 2, 6, 6), operation: "subtract" as const }],
+      fillStartsWithAllPixels: true,
+    },
+  });
+  // Outside the hole stays red, inside shows the white background.
+  assert.deepEqual([...out.subarray(0, 3)], [255, 0, 0]);
+  assert.deepEqual([...out.subarray((3 * SIZE + 3) * 4, (3 * SIZE + 3) * 4 + 3)], [255, 255, 255]);
+});

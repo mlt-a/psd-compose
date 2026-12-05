@@ -175,15 +175,24 @@ function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
   if (image && layer.bounds) {
     return imageSource(ctx, layer, image, layer.fillOpacity, patternOverlayOf(ctx.doc, layer));
   }
-  const color = layer.kind === "fill" && layer.fill?.color;
-  return color ? colorSource(ctx, color, layer.fillOpacity) : undefined;
+  const color = layer.kind === "fill" ? layer.fill?.color : undefined;
+  // The reader writes "unknown" for a color that is not RGB.
+  return color && /^#[0-9a-f]{6}$/i.test(color)
+    ? colorSource(ctx, color, layer.fillOpacity)
+    : undefined;
 }
 
 /** A fill layer without stored pixels: its color over the whole document. */
 function colorSource(ctx: Context, hex: string, fillOpacity: number): RowSource {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
   return (_y, row) => {
-    for (let x = 0; x < ctx.width; x++) row.set([r!, g!, b!, fillOpacity], x * 4);
+    for (let x = 0; x < ctx.width; x++) {
+      const o = x * 4;
+      row[o] = r!;
+      row[o + 1] = g!;
+      row[o + 2] = b!;
+      row[o + 3] = fillOpacity;
+    }
     return [0, ctx.width];
   };
 }

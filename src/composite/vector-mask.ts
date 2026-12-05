@@ -22,33 +22,44 @@ export function buildVectorMask(
   if (!data) return undefined;
   const closed = data.paths.filter((p) => !p.open && p.knots.length >= 2);
   const outlines = closed.map(flatten);
-  const outside = data.invert ? 255 : 0;
-  if (outlines.length === 0) {
-    return { left: 0, top: 0, width: 0, height: 0, data: [], stride: 1, lut: IDENTITY, outside };
-  }
+  // Past the paths the mask keeps its starting fill, flipped by `invert`.
+  const start = data.fillStartsWithAllPixels ? 1 : 0;
+  const outside = (data.invert ? 1 - start : start) * 255;
+  const empty: MaskPlane = {
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+    data: [],
+    stride: 1,
+    lut: IDENTITY,
+    outside,
+  };
+  if (outlines.length === 0) return empty;
 
-  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const [x, y] of outlines.flat()) {
-    [minX, minY, maxX, maxY] = [
-      Math.min(minX, x),
-      Math.min(minY, y),
-      Math.max(maxX, x),
-      Math.max(maxY, y),
-    ];
+  const points = outlines.flat();
+  // Loops, not `Math.min(...xs)`: a detailed path flattens to more points than a call accepts.
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const [x, y] of points) {
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
   }
   const left = Math.max(0, Math.floor(minX));
   const top = Math.max(0, Math.floor(minY));
   const w = Math.min(width, Math.ceil(maxX)) - left;
   const h = Math.min(height, Math.ceil(maxY)) - top;
-  if (w <= 0 || h <= 0) {
-    return { left: 0, top: 0, width: 0, height: 0, data: [], stride: 1, lut: IDENTITY, outside };
-  }
+  if (w <= 0 || h <= 0) return empty;
 
-  const coverage = new Float32Array(w * h).fill(data.fillStartsWithAllPixels ? 1 : 0);
+  const coverage = new Float32Array(w * h).fill(start);
   outlines.forEach((outline, i) => {
     const plane = fillOutline(outline, left, top, w, h);
     // The first path adds to the empty mask whatever operation it carries.
-    const operation = i === 0 && !data.fillStartsWithAllPixels ? "combine" : closed[i]!.operation;
+    const operation = i === 0 && !start ? "combine" : closed[i]!.operation;
     combine(coverage, plane, operation);
   });
 
@@ -113,8 +124,14 @@ function fillOutline(poly: Point[], left: number, top: number, w: number, h: num
       y0: a[1] - top,
       x1: b[0] - left,
       y1: b[1] - top,
+      lo: Math.min(a[1], b[1]) - top,
+      hi: Math.max(a[1], b[1]) - top,
       dir: b[1] > a[1] ? 1 : -1,
-    }));
+    }))
+    .sort((a, b) => a.lo - b.lo);
+  // Sample positions only grow, so one pass keeps the edges that cross the current sample.
+  let next = 0;
+  let active: typeof edges = [];
   const weight = 1 / SUBSAMPLES;
   const diff = new Float32Array(w + 2);
   for (let y = 0; y < h; y++) {
@@ -122,11 +139,10 @@ function fillOutline(poly: Point[], left: number, top: number, w: number, h: num
     let touched = false;
     for (let s = 0; s < SUBSAMPLES; s++) {
       const sy = y + (s + 0.5) * weight;
+      while (next < edges.length && edges[next]!.lo <= sy) active.push(edges[next++]!);
+      active = active.filter((e) => e.hi > sy);
       const crossings: { x: number; dir: number }[] = [];
-      for (const e of edges) {
-        const lo = Math.min(e.y0, e.y1);
-        const hi = Math.max(e.y0, e.y1);
-        if (sy < lo || sy >= hi) continue;
+      for (const e of active) {
         crossings.push({ x: e.x0 + ((sy - e.y0) / (e.y1 - e.y0)) * (e.x1 - e.x0), dir: e.dir });
       }
       crossings.sort((a, b) => a.x - b.x);

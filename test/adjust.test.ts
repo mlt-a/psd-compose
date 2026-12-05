@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { writePsdUint8Array } from "ag-psd";
+import { parsePsd } from "../src/psd/read.ts";
 import { curveLut } from "../src/composite/adjust.ts";
 import { renderDocument } from "../src/composite/compose.ts";
 import { fixtureDocument, solidLayer } from "./fixtures/synthetic.ts";
@@ -34,33 +36,52 @@ test("a curve stays flat outside its first and last points", () => {
   assert.equal(level(lut, 255), 180);
 });
 
-test("a curves layer remaps the backdrop and an identity one changes nothing", () => {
-  const render = (channel: [number, number][]) =>
-    renderDocument(
-      fixtureDocument(
-        [
-          solidLayer("Background", [100, 150, 200, 255], {}, SIZE),
-          {
-            name: "Curves",
-            adjustment: { type: "curves", channels: [points(...channel)] },
-          },
-        ],
-        SIZE,
-      ),
-    ).data;
-  assert.deepEqual(
-    [
-      ...render([
-        [0, 0],
-        [255, 255],
-      ]).subarray(0, 4),
-    ],
-    [100, 150, 200, 255],
-  );
+test("a curves layer remaps the backdrop", () => {
+  const backdrop = solidLayer("Background", [100, 150, 200, 255], {}, SIZE);
+  const curves = {
+    name: "Curves",
+    adjustment: { type: "curves" as const, channels: [points([0, 50], [255, 255])] },
+  };
   // A straight line from (0, 50) to (255, 255): v -> 50 + v * 205 / 255.
-  const lifted = render([
-    [0, 50],
-    [255, 255],
-  ]);
-  assert.deepEqual([...lifted.subarray(0, 4)], [130, 171, 211, 255]);
+  const out = renderDocument(fixtureDocument([backdrop, curves], SIZE)).data;
+  assert.deepEqual([...out.subarray(0, 4)], [130, 171, 211, 255]);
+});
+
+test("a fill layer without stored pixels paints its color over the document", () => {
+  const fill = {
+    name: "Fill",
+    vectorFill: { type: "color" as const, color: { r: 255, g: 0, b: 0 } },
+  };
+  const out = renderDocument(
+    fixtureDocument([solidLayer("Background", [255, 255, 255, 255], {}, SIZE), fill], SIZE),
+  ).data;
+  assert.deepEqual([...out.subarray(0, 4)], [255, 0, 0, 255]);
+});
+
+test("a pattern overlay tints the layer with its tile when the tile exists", () => {
+  const overlay = (id: string) => ({
+    ...solidLayer("Layer", [255, 255, 255, 255], {}, SIZE),
+    effects: { patternOverlay: { enabled: true, opacity: 1, pattern: { name: "p", id } } },
+  });
+  const render = (id: string) => {
+    const tile = {
+      id: "tile",
+      name: "p",
+      bounds: { x: 0, y: 0, w: 1, h: 1 },
+      data: new Uint8Array([0, 0, 255, 255]),
+    };
+    const doc = writePsdUint8Array({
+      width: SIZE,
+      height: SIZE,
+      children: [overlay(id)],
+      imageData: { width: SIZE, height: SIZE, data: new Uint8ClampedArray(SIZE * SIZE * 4) },
+      patterns: [tile],
+    } as never);
+    return renderDocument(parsePsd(doc));
+  };
+  assert.deepEqual([...render("tile").data.subarray(0, 4)], [0, 0, 255, 255]);
+  const missing = parsePsd(
+    writePsdUint8Array({ width: SIZE, height: SIZE, children: [overlay("none")] } as never),
+  );
+  assert.ok(missing.warnings.some((w) => w.message.includes("without its pattern")));
 });

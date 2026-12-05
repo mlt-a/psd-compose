@@ -142,6 +142,8 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
   if (kind === "text") {
     warn(warnings, "text", `unsupported: text layer "${name}" (stored pixels used)`, id);
   }
+  const vector = ag.vectorMask && !ag.vectorMask.disable ? ag.vectorMask : undefined;
+  if (vector) warnVectorMask(vector, ag.mask, name, id, warnings);
   const blendMode = ag.blendMode ?? "normal";
   if (blendMode === "dissolve") {
     warn(warnings, "blend-mode", `approximate: dissolve blend on "${name}"`, id);
@@ -182,12 +184,34 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
 }
 
 /** The overlay needs its tile in the document's pattern library, at scale 1 and angle 0. */
+/** The compositor fills closed paths non-zero, at full density and without feather. */
+function warnVectorMask(
+  vector: NonNullable<AgLayer["vectorMask"]>,
+  mask: AgLayer["mask"],
+  name: string,
+  id: number,
+  warnings: Warning[],
+): void {
+  const causes = [
+    vector.paths.some((p) => !p.open && p.fillRule === "even-odd") && "even-odd fill rule",
+    vector.paths.some((p) => p.open) && "open path",
+    (mask?.vectorMaskDensity ?? 1) !== 1 && "density",
+    (mask?.vectorMaskFeather ?? 0) !== 0 && "feather",
+  ].filter(Boolean);
+  if (causes.length > 0) {
+    warn(warnings, "vector-mask", `approximate: vector mask ${causes.join(", ")} on "${name}"`, id);
+  }
+}
+
 function warnPatternOverlays(doc: PsdDocument, warnings: Warning[]): void {
   walkLayers(doc.layers, (layer) => {
     const overlay = patternOverlayData(layer);
     if (!overlay) return;
     const { id, name } = layer;
-    if (!overlay.pattern || !patternTile(doc, overlay.pattern.id)) {
+    // The overlay is painted on a layer's own pixels: a group has none.
+    if (layer.children) {
+      warn(warnings, "effect", `unsupported: pattern overlay on group "${name}"`, id);
+    } else if (!overlay.pattern || !patternTile(doc, overlay.pattern.id)) {
       warn(warnings, "effect", `unsupported: pattern overlay without its pattern on "${name}"`, id);
     } else if ((overlay.scale ?? 1) !== 1 || (overlay.angle ?? 0) !== 0) {
       warn(warnings, "effect", `approximate: pattern overlay scale or angle on "${name}"`, id);

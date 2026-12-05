@@ -39,10 +39,7 @@ export function rasterizeTriangle(
   const bias1 = isOwnEdge(c, a);
   const bias2 = isOwnEdge(a, b);
   // Texture coordinates are affine in x and y: u = u0 + dudx * x + dudy * y.
-  const dudx = ((b.u - a.u) * (c.y - a.y) - (c.u - a.u) * (b.y - a.y)) / area;
-  const dudy = ((c.u - a.u) * (b.x - a.x) - (b.u - a.u) * (c.x - a.x)) / area;
-  const dvdx = ((b.v - a.v) * (c.y - a.y) - (c.v - a.v) * (b.y - a.y)) / area;
-  const dvdy = ((c.v - a.v) * (b.x - a.x) - (b.v - a.v) * (c.x - a.x)) / area;
+  const { dudx, dudy, dvdx, dvdy } = textureGradient(a, b, c)!;
   for (let py = y0; py <= y1; py++) {
     for (let px = x0; px <= x1; px++) {
       let covered = 0;
@@ -65,6 +62,22 @@ export function rasterizeTriangle(
       visit(px, py, covered, a.u + dudx * dx + dudy * dy, a.v + dvdx * dx + dvdy * dy);
     }
   }
+}
+
+/** Texture derivatives per screen pixel of the affine map of a triangle; `undefined` if flat. */
+export function textureGradient(
+  a: Vertex,
+  b: Vertex,
+  c: Vertex,
+): { dudx: number; dudy: number; dvdx: number; dvdy: number } | undefined {
+  const det = edge(a, b, c.x, c.y);
+  if (det === 0) return undefined;
+  return {
+    dudx: ((b.u - a.u) * (c.y - a.y) - (c.u - a.u) * (b.y - a.y)) / det,
+    dudy: ((c.u - a.u) * (b.x - a.x) - (b.u - a.u) * (c.x - a.x)) / det,
+    dvdx: ((b.v - a.v) * (c.y - a.y) - (c.v - a.v) * (b.y - a.y)) / det,
+    dvdy: ((c.v - a.v) * (b.x - a.x) - (b.v - a.v) * (c.x - a.x)) / det,
+  };
 }
 
 function edge(p: Vertex, q: Vertex, x: number, y: number): number {

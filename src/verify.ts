@@ -1,4 +1,4 @@
-import { composeBands } from "./composite/compose.ts";
+import { composeBands, renderDocument } from "./composite/compose.ts";
 import type { ComposeOptions } from "./composite/compose.ts";
 import { layerImage, previewImage } from "./psd/pixels.ts";
 import type { Layer, PsdDocument, Warning } from "./psd/model.ts";
@@ -33,31 +33,14 @@ export function verifyDocument(
   const missing = missingFeatures(doc.warnings);
   if (doc.bitsPerChannel !== 8) {
     const caveat = `${doc.bitsPerChannel}-bit documents are not rendered`;
-    return {
-      available: false,
-      caveat,
-      psnr: null,
-      psnrQuarter: null,
-      maxError: 0,
-      pixels: 0,
-      missing,
-    };
+    return unavailable(missing, caveat);
   }
   const preview = previewImage(doc);
-  if (!preview)
-    return { available: false, psnr: null, psnrQuarter: null, maxError: 0, pixels: 0, missing };
+  if (!preview) return unavailable(missing);
   // Some files store a blank white composite instead of the real one.
   if (isUniform(preview.data)) {
     const caveat = "the stored preview is blank";
-    return {
-      available: false,
-      caveat,
-      psnr: null,
-      psnrQuarter: null,
-      maxError: 0,
-      pixels: 0,
-      missing,
-    };
+    return unavailable(missing, caveat);
   }
 
   let squares = 0;
@@ -77,7 +60,14 @@ export function verifyDocument(
         const x = i % band.width;
         const y = band.y0 + Math.floor(i / band.width);
         const q = i * 4;
-        ours.add(x, y, band.data[q]! * 255, band.data[q + 1]! * 255, band.data[q + 2]! * 255, a);
+        ours.add(
+          x,
+          y,
+          band.data[q]! * 255,
+          band.data[q + 1]! * 255,
+          band.data[q + 2]! * 255,
+          a * 255,
+        );
         theirs.add(
           x,
           y,
@@ -96,7 +86,7 @@ export function verifyDocument(
     },
     options,
   );
-  const { psnr } = score(squares, pixels);
+  const psnr = score(squares, pixels);
   const psnrQuarter = ours.psnr(theirs);
   const cover = coveringLayer(doc);
   const caveat =
@@ -110,6 +100,18 @@ export function verifyDocument(
     psnrQuarter,
     maxError,
     pixels,
+    missing,
+  };
+}
+
+function unavailable(missing: DocumentVerification["missing"], caveat?: string) {
+  return {
+    available: false as const,
+    ...(caveat && { caveat }),
+    psnr: null,
+    psnrQuarter: null,
+    maxError: 0,
+    pixels: 0,
     missing,
   };
 }
@@ -153,14 +155,15 @@ export class QuarterGrid {
       }
     }
     // Float sums of identical images differ by rounding noise: far above any real error.
-    const { psnr } = score(squares, cells);
+    const psnr = score(squares, cells);
     return psnr !== null && psnr > 120 ? null : psnr;
   }
 }
 
-function score(squares: number, pixels: number): { psnr: number | null } {
+/** PSNR in dB of a sum of squared errors over `pixels` RGB pixels; `null` when it is zero. */
+function score(squares: number, pixels: number): number | null {
   const mse = pixels > 0 ? squares / (pixels * 3) : 0;
-  return { psnr: mse === 0 ? null : 10 * Math.log10((255 * 255) / mse) };
+  return mse === 0 ? null : 10 * Math.log10((255 * 255) / mse);
 }
 
 function isUniform(data: ArrayLike<number>): boolean {
@@ -244,10 +247,11 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
   };
   const skip = (reason: string) => ({ ...base, available: false, reason });
   const stored = layerImage(layer);
+  if (doc.bitsPerChannel !== 8) return skip(`${doc.bitsPerChannel}-bit documents are not rendered`);
   if (!stored || !layer.bounds) return skip("no stored pixels");
   const why = unrenderable(layer);
   if (why) return skip(why);
-  const render = renderSmartObject(doc, layer);
+  const render = renderSmartObject(doc, layer, renderDocument);
   if ("reason" in render) return skip(render.reason);
 
   const { bounds, image } = render.pixels;
@@ -269,31 +273,35 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
       const as = ps < 0 ? 0 : stored.data[ps + 3]! / 255;
       if (ao <= 0 && as <= 0) continue;
       pixels++;
-      const mine: number[] = [];
-      const other: number[] = [];
-      for (let c = 0; c < 3; c++) {
-        // Premultiplied, on the 0..255 scale.
-        const a = po < 0 ? 0 : image.data[po + c]! * ao;
-        const b = ps < 0 ? 0 : stored.data[ps + c]! * as;
-        mine.push(a);
-        other.push(b);
-        const error = Math.abs(a - b);
+      // Premultiplied, on the 0..255 scale.
+      const [r1, g1, b1] = premultiplied(image.data, po, ao);
+      const [r2, g2, b2] = premultiplied(stored.data, ps, as);
+      for (const error of [Math.abs(r1 - r2), Math.abs(g1 - g2), Math.abs(b1 - b2)]) {
         squares += error * error;
         if (error > maxError) maxError = error;
       }
-      ours.add(x, y, mine[0]!, mine[1]!, mine[2]!, ao * 255);
-      theirs.add(x, y, other[0]!, other[1]!, other[2]!, as * 255);
+      ours.add(x, y, r1, g1, b1, ao * 255);
+      theirs.add(x, y, r2, g2, b2, as * 255);
     }
   }
   const psnrQuarter = ours.psnr(theirs);
   return {
     ...base,
     available: true,
-    ...score(squares, pixels),
+    psnr: score(squares, pixels),
     psnrQuarter,
     maxError,
     pixels,
   };
+}
+
+/** Premultiplied RGB of the pixel at offset `o` (-1: outside the image), 0..255. */
+function premultiplied(
+  data: ArrayLike<number>,
+  o: number,
+  alpha: number,
+): [number, number, number] {
+  return o < 0 ? [0, 0, 0] : [data[o]! * alpha, data[o + 1]! * alpha, data[o + 2]! * alpha];
 }
 
 /** Offset of a pixel in the RGBA data, or -1 outside the image. */

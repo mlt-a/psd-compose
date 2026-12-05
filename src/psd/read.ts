@@ -15,6 +15,7 @@ import type {
 } from "./model.ts";
 import {
   linkDecodedImage,
+  linkEmbeddedDocument,
   linkLayer,
   linkLinkedFiles,
   linkPatterns,
@@ -86,22 +87,47 @@ export async function readPsdFile(path: string, options: ReadOptions = {}): Prom
   return doc;
 }
 
-/** PNG and JPEG contents decode asynchronously, so the sync compositor finds them ready. */
+/**
+ * PNG and JPEG contents decode asynchronously, so the sync compositor finds them ready. Embedded
+ * PSDs are parsed here too, to reach the images they embed in turn. Their warnings go up to the
+ * layer that embeds them.
+ */
 async function decodeImageContents(doc: PsdDocument): Promise<void> {
-  const sources = new Set<string>();
+  const owners = new Map<string, Layer>();
   walkLayers(doc.layers, (layer) => {
-    if (layer.smartObject) sources.add(layer.smartObject.sourceId);
+    if (layer.smartObject && !owners.has(layer.smartObject.sourceId)) {
+      owners.set(layer.smartObject.sourceId, layer);
+    }
   });
-  await Promise.all(
-    [...sources].map(async (id) => {
+  const found = await Promise.all(
+    [...owners].map(async ([id, owner]): Promise<Warning[]> => {
       const data = linkedFileData(doc, id);
       const format = data && sniffFormat(data);
-      if (!data || (format !== "png" && format !== "jpeg")) return;
+      if (!data) return [];
+      if (format === "psd") {
+        // A file that does not parse is reported when the layer is rendered.
+        let embedded: PsdDocument;
+        try {
+          embedded = parsePsd(data);
+        } catch {
+          return [];
+        }
+        linkEmbeddedDocument(doc, id, embedded);
+        await decodeImageContents(embedded);
+        return embedded.warnings.map(({ code, message }) => ({
+          code,
+          layerId: owner.id,
+          message: `embedded in "${owner.name}": ${message}`,
+        }));
+      }
+      if (format !== "png" && format !== "jpeg") return [];
       // A file that does not decode is reported when the layer is rendered.
       const raster = await decodeImage(data).catch(() => undefined);
       if (raster) linkDecodedImage(doc, id, raster);
+      return [];
     }),
   );
+  doc.warnings.push(...found.flat());
 }
 
 export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}): PsdDocument {

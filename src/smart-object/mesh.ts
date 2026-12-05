@@ -1,6 +1,5 @@
 import type { Warp } from "ag-psd";
-
-type Point = readonly [x: number, y: number];
+import type { Point } from "./homography.ts";
 
 /** A grid of control points in row-major order: `cols` points per row, `rows` rows. */
 export interface MeshGrid {

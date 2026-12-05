@@ -2,12 +2,13 @@ import type { Bounds, Layer, PsdDocument, Quad } from "../psd/model.ts";
 import { placedData } from "../psd/pixels.ts";
 import { samplePyramid } from "../raster/sample.ts";
 import type { Pyramid } from "../raster/sample.ts";
-import { rasterizeTriangle } from "../raster/triangle.ts";
+import { rasterizeTriangle, textureGradient } from "../raster/triangle.ts";
 import type { Vertex } from "../raster/triangle.ts";
-import { contentOf } from "./content.ts";
+import { contentOf, releaseContent } from "./content.ts";
 import { homography, project, rectCorners } from "./homography.ts";
 import { hullOf, identityGrid, isIdentity, meshGridOf, tessellate } from "./mesh.ts";
 import type { MeshGrid } from "./mesh.ts";
+import type { DocumentRenderer } from "./content.ts";
 
 /** Straight 8-bit RGBA pixels placed at `bounds` in the document. */
 export interface SmartObjectPixels {
@@ -31,6 +32,8 @@ const PERSPECTIVE_DIVISIONS = 64;
  * flat triangles matches Photoshop exactly on some meshes and stays within half a pixel on others.
  */
 const WARP_DIVISIONS = 8;
+
+const emptyImage = () => ({ width: 0, height: 0, data: new Uint8ClampedArray(0) });
 
 /** Stands for a point on or behind the horizon: its cells are not drawn. */
 const OFF_HORIZON: readonly [number, number] = [NaN, NaN];
@@ -58,25 +61,43 @@ export function unrenderable(layer: Layer): string | undefined {
  * Renders a smart object from its content: the content goes through the warp mesh, then through
  * a homography that sends the hull of the mesh onto the placement quad. Memoized per layer.
  */
-export function renderSmartObject(doc: PsdDocument, layer: Layer): SmartObjectRender {
+export function renderSmartObject(
+  doc: PsdDocument,
+  layer: Layer,
+  renderEmbedded: DocumentRenderer,
+): SmartObjectRender {
   let render = renders.get(layer);
   if (!render) {
-    render = compute(doc, layer);
+    render = compute(doc, layer, renderEmbedded);
     renders.set(layer, render);
   }
   return render;
 }
 
-function compute(doc: PsdDocument, layer: Layer): SmartObjectRender {
+function compute(
+  doc: PsdDocument,
+  layer: Layer,
+  renderEmbedded: DocumentRenderer,
+): SmartObjectRender {
   const smart = layer.smartObject;
   const placed = placedData(layer);
   if (!smart || !placed) return { reason: "not a smart object" };
-  const content = contentOf(doc, smart.sourceId);
-  if ("reason" in content) return content;
+  const content = contentOf(doc, smart, renderEmbedded);
+  if ("reason" in content) {
+    releaseContent(doc, smart);
+    return content;
+  }
   // Styles without a mesh of their own draw the content flat, in the quad.
   const grid = meshGridOf(placed.warp) ?? identityGrid();
   const { pyramid, width, height } = content;
-  return { pixels: warpToDocument(pyramid, width, height, grid, smart.quad, doc) };
+  try {
+    return { pixels: warpToDocument(pyramid, width, height, grid, smart.quad, doc) };
+  } catch (error) {
+    // A degenerate quad or hull has no homography: draw the stored pixels instead of failing.
+    return { reason: error instanceof Error ? error.message : String(error) };
+  } finally {
+    releaseContent(doc, smart);
+  }
 }
 
 /**
@@ -129,6 +150,10 @@ export function warpToDocument(
     minY = Math.min(minY, y);
     maxX = Math.max(maxX, x);
     maxY = Math.max(maxY, y);
+  }
+  // Every vertex is behind the horizon: nothing to draw.
+  if (!Number.isFinite(minX)) {
+    return { bounds: { left: 0, top: 0, right: 0, bottom: 0 }, image: emptyImage() };
   }
   const left = Math.max(0, Math.floor(minX));
   const top = Math.max(0, Math.floor(minY));
@@ -191,17 +216,13 @@ export function warpToDocument(
 }
 
 /**
- * Mip level for a triangle: the texels that one sub-sample spans along its longest screen axis.
+ * Mip level for a triangle: the texels per pixel, along its longest screen axis, of one sub-sample.
  * Reading a reduced level there is what keeps a shrunk checkerboard from aliasing.
  */
 function levelOfDetail(a: Vertex, b: Vertex, c: Vertex): number {
-  const det = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-  if (det === 0) return 0;
-  // Texture derivatives per screen pixel, from the affine map of the triangle.
-  const dudx = ((b.u - a.u) * (c.y - a.y) - (c.u - a.u) * (b.y - a.y)) / det;
-  const dudy = ((c.u - a.u) * (b.x - a.x) - (b.u - a.u) * (c.x - a.x)) / det;
-  const dvdx = ((b.v - a.v) * (c.y - a.y) - (c.v - a.v) * (b.y - a.y)) / det;
-  const dvdy = ((c.v - a.v) * (b.x - a.x) - (b.v - a.v) * (c.x - a.x)) / det;
+  const gradient = textureGradient(a, b, c);
+  if (!gradient) return 0;
+  const { dudx, dudy, dvdx, dvdy } = gradient;
   const texelsPerPixel = Math.max(Math.hypot(dudx, dvdx), Math.hypot(dudy, dvdy));
   return Math.max(0, Math.log2(texelsPerPixel) + LOD_BIAS);
 }

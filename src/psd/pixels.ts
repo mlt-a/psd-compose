@@ -19,6 +19,7 @@ const patterns = new WeakMap<PsdDocument, Map<string, PatternInfo>>();
 
 const linkedFiles = new WeakMap<PsdDocument, Map<string, LinkedFile>>();
 const decodedImages = new WeakMap<PsdDocument, Map<string, Raster>>();
+const embeddedDocuments = new WeakMap<PsdDocument, Map<string, PsdDocument>>();
 
 export function linkLayer(layer: Layer, ag: AgLayer): void {
   layers.set(layer, ag);
@@ -87,6 +88,17 @@ export function linkDecodedImage(doc: PsdDocument, sourceId: string, raster: Ras
 
 export function decodedImage(doc: PsdDocument, sourceId: string): Raster | undefined {
   return decodedImages.get(doc)?.get(sourceId);
+}
+
+/** An embedded PSD is parsed up front too, so that its own PNG and JPEG contents are decoded. */
+export function linkEmbeddedDocument(doc: PsdDocument, sourceId: string, embedded: PsdDocument) {
+  const documents = embeddedDocuments.get(doc) ?? new Map<string, PsdDocument>();
+  documents.set(sourceId, embedded);
+  embeddedDocuments.set(doc, documents);
+}
+
+export function embeddedDocument(doc: PsdDocument, sourceId: string): PsdDocument | undefined {
+  return embeddedDocuments.get(doc)?.get(sourceId);
 }
 
 /** The smart object placement: warp, transforms and content size. */

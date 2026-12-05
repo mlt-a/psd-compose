@@ -1,11 +1,22 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import sharp from "sharp";
+import { renderDocument } from "../src/composite/compose.ts";
+import { readPsdFile } from "../src/psd/read.ts";
 import type { Raster } from "../src/raster/buffer.ts";
 import { buildPyramid } from "../src/raster/sample.ts";
 import { homography, project, rectCorners } from "../src/smart-object/homography.ts";
-import { identityGrid, tessellate } from "../src/smart-object/mesh.ts";
+import { hullOf, identityGrid, isIdentity, tessellate } from "../src/smart-object/mesh.ts";
 import type { MeshGrid } from "../src/smart-object/mesh.ts";
 import { warpToDocument } from "../src/smart-object/render.ts";
+import {
+  guid,
+  linkedFile,
+  pixelLayer,
+  smartObjectLayer,
+  writeFixture,
+} from "./fixtures/synthetic.ts";
 
 function raster(width: number, height: number, color: (x: number, y: number) => number[]): Raster {
   const data = new Uint8ClampedArray(width * height * 4);
@@ -80,4 +91,79 @@ test("the corners of a Bezier patch are its corner control points", () => {
   assert.deepEqual(at(8, 8), points[48]);
   // The seam between two patches is a shared control point.
   assert.deepEqual(at(4, 4), points[3 * 7 + 3]);
+});
+
+test("a regular grid in any hull is the identity, a moved control point is not", () => {
+  const points: MeshGrid["points"] = [];
+  for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) points.push([100 + i * 20, 50 + j * 10]);
+  const grid: MeshGrid = { cols: 4, rows: 4, points };
+  assert.equal(isIdentity(grid, hullOf(grid)), true);
+  const moved: MeshGrid = {
+    ...grid,
+    points: points.map(([x, y], k) => (k === 5 ? [x + 5, y] : [x, y])),
+  };
+  assert.equal(isIdentity(moved, hullOf(moved)), false);
+});
+
+test("a smart object is drawn from its embedded PNG, not from its stored pixels", async () => {
+  const png = await sharp({
+    create: { width: 4, height: 4, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const path = await writeFixture(
+    [smartObjectLayer("Logo", { sourceId: guid(1) })],
+    [{ ...linkedFile(guid(1), "a.png"), data: new Uint8Array(png) }],
+  );
+  const doc = await readPsdFile(path);
+  const { data, width } = renderDocument(doc);
+  assert.deepEqual(
+    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
+    [255, 0, 0, 255],
+  );
+  assert.deepEqual(
+    doc.warnings.filter((w) => w.code === "smart-object"),
+    [],
+  );
+});
+
+test("a PNG inside an embedded PSD is decoded, and the PSD's warnings reach the parent", async () => {
+  const png = await sharp({
+    create: { width: 4, height: 4, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const inner = await writeFixture(
+    [
+      { ...pixelLayer("Dissolved"), blendMode: "dissolve" },
+      smartObjectLayer("Inner", { sourceId: guid(1) }),
+    ],
+    [{ ...linkedFile(guid(1), "a.png"), data: new Uint8Array(png) }],
+  );
+  const path = await writeFixture(
+    [smartObjectLayer("Outer", { sourceId: guid(2) })],
+    [{ ...linkedFile(guid(2), "inner.psd"), type: "psd", data: await readFile(inner) }],
+  );
+  const doc = await readPsdFile(path);
+  const { data, width } = renderDocument(doc);
+  // The inner PNG covers the top-left quarter of the inner document, so 4 pixels of the outer one.
+  const [r, g, b] = data.subarray((1 * width + 1) * 4, (1 * width + 1) * 4 + 3);
+  assert.ok(r! > 230 && g! < 25 && b! < 25, `expected red, got ${[r, g, b]}`);
+  assert.ok(doc.warnings.some((w) => w.code === "blend-mode" && w.message.includes("Outer")));
+});
+
+test("unreadable content falls back to the stored pixels with a warning", async () => {
+  const path = await writeFixture(
+    [smartObjectLayer("Logo", { sourceId: guid(1) })],
+    [linkedFile(guid(1), "a.png")],
+  );
+  const doc = await readPsdFile(path);
+  const { data, width } = renderDocument(doc);
+  assert.deepEqual(
+    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
+    [10, 20, 30, 255],
+  );
+  const warnings = doc.warnings.filter((w) => w.code === "smart-object");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!.message, /stored pixels used/);
 });

@@ -190,7 +190,7 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
 /** The recomputed pixels of a smart object, or `undefined` to draw its stored pixels. */
 function smartObjectPixels(ctx: Context, layer: Layer) {
   if (ctx.storedPixels || unrenderable(layer)) return undefined;
-  const render = renderSmartObject(ctx.doc, layer);
+  const render = renderSmartObject(ctx.doc, layer, renderDocument);
   if ("pixels" in render) return render.pixels;
   const message = `unsupported: smart object content on "${layer.name}" (${render.reason}, stored pixels used)`;
   if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === message)) {

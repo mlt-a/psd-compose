@@ -3,7 +3,7 @@ import type { Quad } from "../psd/model.ts";
 /** Row-major 3x3 matrix with `h[8] = 1`. */
 export type Homography = readonly number[];
 
-type Point = readonly [x: number, y: number];
+export type Point = readonly [x: number, y: number];
 
 /** The projective map that sends the four `from` points to the four `to` points, in order. */
 export function homography(from: readonly Point[], to: readonly Point[]): Homography {

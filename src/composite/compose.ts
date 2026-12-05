@@ -4,8 +4,13 @@ import type { Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
 import type { Band, Raster } from "../raster/buffer.ts";
 import { blendFunction, blendRow } from "./blend.ts";
+import { adjustmentOf } from "./adjust.ts";
+import type { RowAdjustment } from "./adjust.ts";
+import { patternOverlayOf } from "./effects.ts";
+import type { RowEffect } from "./effects.ts";
 import { applyMask, buildMask } from "./mask.ts";
 import type { MaskPlane } from "./mask.ts";
+import { buildVectorMask } from "./vector-mask.ts";
 
 /**
  * Fills `row` (straight RGBA floats, one pixel per 4 values) for document row `y`.
@@ -25,8 +30,9 @@ interface DrawOptions {
 }
 
 interface Context {
+  doc: PsdDocument;
   width: number;
-  masks: Map<Layer, MaskPlane | undefined>;
+  masks: Map<Layer, MaskPlane[]>;
   free: Float32Array[];
 }
 
@@ -35,7 +41,7 @@ export function composeBands(doc: PsdDocument, onBand: (band: Band) => void): vo
   if (doc.bitsPerChannel !== 8) {
     throw new Error(`Cannot render a ${doc.bitsPerChannel}-bit document: only 8-bit is supported`);
   }
-  const ctx: Context = { width: doc.width, masks: new Map(), free: [] };
+  const ctx: Context = { doc, width: doc.width, masks: new Map(), free: [] };
   for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
     const canvas = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
     if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
@@ -79,9 +85,17 @@ function release(ctx: Context, band: Band): void {
   );
 }
 
-function maskOf(ctx: Context, layer: Layer): MaskPlane | undefined {
-  if (!ctx.masks.has(layer)) ctx.masks.set(layer, buildMask(layer));
-  return ctx.masks.get(layer);
+/** The pixel mask and the vector mask of a layer, both multiplied into its alpha. */
+function maskOf(ctx: Context, layer: Layer): MaskPlane[] {
+  let planes = ctx.masks.get(layer);
+  if (!planes) {
+    // A shape layer's stored pixels already carry its vector mask, antialiasing included.
+    const stored = layer.kind === "fill" && layerImage(layer);
+    const vector = stored ? undefined : buildVectorMask(layer, ctx.doc.width, ctx.doc.height);
+    planes = [buildMask(layer), vector].filter((plane) => plane !== undefined);
+    ctx.masks.set(layer, planes);
+  }
+  return planes;
 }
 
 /** `layers` is in panel order (top first). Draws them bottom to top onto `canvas`. */
@@ -115,7 +129,7 @@ function drawStack(ctx: Context, base: Layer, clipped: Layer[], canvas: Band): v
     // The clipped layers blend onto the base, then the result blends onto the canvas with the
     // base's own mode and opacity. The base alpha is applied once, as the stack's shape.
     for (const layer of clipped) drawLayer(ctx, layer, shape, { atop: true });
-    blendSource(ctx, canvas, bandSource(shape), undefined, {
+    blendSource(ctx, canvas, bandSource(shape), [], {
       mode: base.blendMode,
       opacity: base.opacity,
     });
@@ -144,13 +158,47 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
     return;
   }
 
-  const image = layerImage(layer);
-  if (!image || !layer.bounds) return;
-  blendSource(ctx, dst, imageSource(ctx, layer, image, layer.fillOpacity), mask, {
+  const adjust = adjustmentOf(layer);
+  const source = adjust ? adjustSource(dst, adjust) : layerSource(ctx, layer);
+  if (!source) return;
+  // An adjustment recolors the backdrop in place: its result only lands where the backdrop is.
+  blendSource(ctx, dst, source, mask, {
     ...options,
     mode,
     opacity,
+    atop: options.atop || !!adjust,
   });
+}
+
+function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
+  const image = layerImage(layer);
+  if (image && layer.bounds) {
+    return imageSource(ctx, layer, image, layer.fillOpacity, patternOverlayOf(ctx.doc, layer));
+  }
+  const color = layer.kind === "fill" && layer.fill?.color;
+  return color ? colorSource(ctx, color, layer.fillOpacity) : undefined;
+}
+
+/** A fill layer without stored pixels: its color over the whole document. */
+function colorSource(ctx: Context, hex: string, fillOpacity: number): RowSource {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  return (_y, row) => {
+    for (let x = 0; x < ctx.width; x++) row.set([r!, g!, b!, fillOpacity], x * 4);
+    return [0, ctx.width];
+  };
+}
+
+/** Reads the backdrop as straight colors, adjusted. Its alpha is not used by `atop`. */
+function adjustSource(backdrop: Band, adjust: RowAdjustment): RowSource {
+  const source = bandSource(backdrop);
+  return (y, row) => {
+    const span = source(y, row);
+    if (!span) return undefined;
+    adjust(row, span[0], span[1]);
+    // Full coverage: the layer opacity and mask decide how much of the adjustment shows.
+    for (let x = span[0]; x < span[1]; x++) row[x * 4 + 3] = 1;
+    return span;
+  };
 }
 
 /**
@@ -162,10 +210,10 @@ function drawPassThrough(
   layer: Layer,
   dst: Band,
   opacity: number,
-  mask: MaskPlane | undefined,
+  mask: MaskPlane[],
 ): void {
   const children = layer.children!;
-  if (opacity === 1 && !mask) {
+  if (opacity === 1 && mask.length === 0) {
     composeLayers(ctx, children, dst);
     return;
   }
@@ -175,7 +223,7 @@ function drawPassThrough(
   const factor = new Float32Array(ctx.width * 4);
   for (let r = 0; r < dst.rows; r++) {
     for (let x = 0; x < ctx.width; x++) factor[x * 4 + 3] = opacity;
-    if (mask) applyMask(mask, dst.y0 + r, factor, 0, ctx.width);
+    for (const plane of mask) applyMask(plane, dst.y0 + r, factor, 0, ctx.width);
     const offset = r * ctx.width * 4;
     for (let x = 0; x < ctx.width; x++) {
       const f = factor[x * 4 + 3]!;
@@ -192,7 +240,7 @@ function blendSource(
   ctx: Context,
   dst: Band,
   source: RowSource,
-  mask: MaskPlane | undefined,
+  mask: MaskPlane[],
   options: DrawOptions,
 ): void {
   const fn = blendFunction(options.mode ?? "normal");
@@ -204,7 +252,7 @@ function blendSource(
     if (!span) continue;
     const [xa, xb] = span;
     if (opacity !== 1) for (let x = xa; x < xb; x++) row[x * 4 + 3] = row[x * 4 + 3]! * opacity;
-    if (mask) applyMask(mask, y, row, xa, xb);
+    for (const plane of mask) applyMask(plane, y, row, xa, xb);
     const offset = r * ctx.width * 4;
     if (options.clip) {
       for (let x = xa; x < xb; x++) {
@@ -220,6 +268,7 @@ function imageSource(
   layer: Layer,
   image: { width: number; height: number; data: ArrayLike<number> },
   fillOpacity: number,
+  effect?: RowEffect,
 ): RowSource {
   const { left, top } = layer.bounds!;
   const xa = Math.max(0, left);
@@ -239,6 +288,7 @@ function imageSource(
       row[o + 1] = image.data[p + 1]! / 255;
       row[o + 2] = image.data[p + 2]! / 255;
     }
+    effect?.(y, row, xa, xb);
     return [xa, xb];
   };
 }

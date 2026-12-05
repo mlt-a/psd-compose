@@ -1,0 +1,128 @@
+import type { CurvesAdjustmentChannel } from "ag-psd";
+import { adjustmentData } from "../psd/pixels.ts";
+import type { Layer } from "../psd/model.ts";
+
+/** Adjusts the colors of `row[xa..xb)` (straight RGBA floats) in place. Alpha is untouched. */
+export type RowAdjustment = (row: Float32Array, xa: number, xb: number) => void;
+
+/** `undefined` when the layer is not an adjustment layer the compositor knows. */
+export function adjustmentOf(layer: Layer): RowAdjustment | undefined {
+  const data = adjustmentData(layer);
+  if (data?.type === "curves") return curves(data.channels, data.values);
+  if (data?.type === "vibrance") return vibrance(data.vibrance ?? 0, data.saturation ?? 0);
+  return undefined;
+}
+
+/**
+ * Photoshop stores the composite RGB curve first, then red, green and blue. Each channel goes
+ * through its own curve, then through the composite one (the order only matters for curves that
+ * are not monotonic).
+ */
+function curves(channels: CurvesAdjustmentChannel[] = [], values?: number[][]): RowAdjustment {
+  const lut = (index: number) =>
+    values?.[index]?.length === 256
+      ? Float32Array.from(values[index]!, (v) => v / 255)
+      : curveLut(channels[index] ?? []);
+  const master = lut(0);
+  const perChannel = [1, 2, 3].map((c) => lut(c));
+  return (row, xa, xb) => {
+    for (let x = xa; x < xb; x++) {
+      for (let c = 0; c < 3; c++) {
+        const i = x * 4 + c;
+        // Photoshop works on 8-bit values: a lookup on the rounded input matches its output.
+        const own = perChannel[c]![Math.round(row[i]! * 255)]!;
+        row[i] = master[Math.round(own * 255)]!;
+      }
+    }
+  };
+}
+
+/**
+ * A 256-entry table (values 0..1, quantized to 8 bits) for a curve given as points on the
+ * 0..255 scale. Fewer than two points is the identity.
+ */
+export function curveLut(points: CurvesAdjustmentChannel): Float32Array {
+  const sorted = points.toSorted((a, b) => a.input - b.input);
+  const lut = new Float32Array(256);
+  if (sorted.length < 2) {
+    for (let i = 0; i < 256; i++) lut[i] = i / 255;
+    return lut;
+  }
+  const xs = sorted.map((p) => p.input);
+  const ys = sorted.map((p) => p.output);
+  const m = splineSecondDerivatives(xs, ys);
+  let k = 0;
+  for (let i = 0; i < 256; i++) {
+    // Outside the first and last point the curve stays flat.
+    let y: number;
+    if (i <= xs[0]!) y = ys[0]!;
+    else if (i >= xs[xs.length - 1]!) y = ys[ys.length - 1]!;
+    else {
+      while (xs[k + 1]! < i) k++;
+      const h = xs[k + 1]! - xs[k]!;
+      const a = (xs[k + 1]! - i) / h;
+      const b = (i - xs[k]!) / h;
+      y =
+        a * ys[k]! +
+        b * ys[k + 1]! +
+        (((a ** 3 - a) * m[k]! + (b ** 3 - b) * m[k + 1]!) * h * h) / 6;
+    }
+    lut[i] = Math.round(Math.min(255, Math.max(0, y))) / 255;
+  }
+  return lut;
+}
+
+/** Second derivatives of the natural cubic spline through the points (tridiagonal solve). */
+function splineSecondDerivatives(xs: number[], ys: number[]): number[] {
+  const n = xs.length;
+  const m = new Array<number>(n).fill(0);
+  const u = new Array<number>(n).fill(0);
+  for (let i = 1; i < n - 1; i++) {
+    const sig = (xs[i]! - xs[i - 1]!) / (xs[i + 1]! - xs[i - 1]!);
+    const p = sig * m[i - 1]! + 2;
+    m[i] = (sig - 1) / p;
+    const d =
+      (ys[i + 1]! - ys[i]!) / (xs[i + 1]! - xs[i]!) - (ys[i]! - ys[i - 1]!) / (xs[i]! - xs[i - 1]!);
+    u[i] = ((6 * d) / (xs[i + 1]! - xs[i - 1]!) - sig * u[i - 1]!) / p;
+  }
+  for (let i = n - 2; i >= 0; i--) m[i] = m[i]! * m[i + 1]! + u[i]!;
+  return m;
+}
+
+/**
+ * Approximation of Photoshop's vibrance, which is not documented. The gain on the distance of
+ * each channel from the pixel's gray (its mean) is `vibrance / 100` weighted by `1 - saturation`,
+ * so dull colors move most. Skin tones (orange hues) get half the gain. A negative vibrance
+ * weights by the saturation instead, so vivid colors drop first. The separate saturation
+ * control is a plain gain of `saturation / 100`. No oracle covers it: the three corpus files
+ * that use it hide behind a "Delete this layer" cover.
+ */
+function vibrance(amount: number, saturation: number): RowAdjustment {
+  return (row, xa, xb) => {
+    for (let x = xa; x < xb; x++) {
+      const i = x * 4;
+      const r = row[i]!;
+      const g = row[i + 1]!;
+      const b = row[i + 2]!;
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const sat = max > 0 ? (max - min) / max : 0;
+      let gain = saturation / 100;
+      gain += (amount / 100) * (amount >= 0 ? 1 - sat : sat) * (1 - 0.5 * skinWeight(r, g, b));
+      const mean = (r + g + b) / 3;
+      for (let c = 0; c < 3; c++) {
+        row[i + c] = Math.min(1, Math.max(0, mean + (row[i + c]! - mean) * (1 + gain)));
+      }
+    }
+  };
+}
+
+/** 1 around orange (hue 25 degrees), falling to 0 at 0 and 60 degrees. 0 for grays. */
+function skinWeight(r: number, g: number, b: number): number {
+  const max = Math.max(r, g, b);
+  const delta = max - Math.min(r, g, b);
+  if (delta === 0) return 0;
+  const sector = max === r ? ((g - b) / delta + 6) % 6 : max === g ? (b - r) / delta + 2 : 4;
+  const hue = 60 * sector;
+  return Math.max(0, 1 - Math.abs(hue - 25) / 35);
+}

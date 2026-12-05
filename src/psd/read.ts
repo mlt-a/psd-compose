@@ -11,7 +11,7 @@ import type {
   SmartObjectInfo,
   Warning,
 } from "./model.ts";
-import { linkLayer, linkPreview } from "./pixels.ts";
+import { linkLayer, linkPatterns, linkPreview, patternOverlayData, patternTile } from "./pixels.ts";
 import { assignSelectors, walkLayers } from "./selector.ts";
 
 // PSD color mode codes. They are not contiguous: 5 and 6 are unassigned.
@@ -58,8 +58,8 @@ const SUPPORTED_BLEND_MODES = new Set<string>([
   "color",
   "luminosity",
 ]);
-const SUPPORTED_ADJUSTMENTS = new Set<string>();
-const SUPPORTED_EFFECTS = new Set<string>();
+const SUPPORTED_ADJUSTMENTS = new Set(["curves", "vibrance"]);
+const SUPPORTED_EFFECTS = new Set(["patternOverlay"]);
 const SUPPORTED_WARPS = new Set(["none"]);
 const SUPPORTED_FILTERS = new Set<string>();
 
@@ -101,6 +101,8 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
   markSharedSources(layers);
   const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
   linkPreview(doc, raw.imageData);
+  linkPatterns(doc, raw.patterns);
+  warnPatternOverlays(doc, warnings);
   return doc;
 }
 
@@ -140,9 +142,6 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
   if (kind === "text") {
     warn(warnings, "text", `unsupported: text layer "${name}" (stored pixels used)`, id);
   }
-  if (ag.vectorMask && !ag.vectorMask.disable && kind !== "fill") {
-    warn(warnings, "vector-mask", `unsupported: vector mask on "${name}"`, id);
-  }
   const blendMode = ag.blendMode ?? "normal";
   if (blendMode === "dissolve") {
     warn(warnings, "blend-mode", `approximate: dissolve blend on "${name}"`, id);
@@ -180,6 +179,20 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
   };
   linkLayer(layer, ag);
   return layer;
+}
+
+/** The overlay needs its tile in the document's pattern library, at scale 1 and angle 0. */
+function warnPatternOverlays(doc: PsdDocument, warnings: Warning[]): void {
+  walkLayers(doc.layers, (layer) => {
+    const overlay = patternOverlayData(layer);
+    if (!overlay) return;
+    const { id, name } = layer;
+    if (!overlay.pattern || !patternTile(doc, overlay.pattern.id)) {
+      warn(warnings, "effect", `unsupported: pattern overlay without its pattern on "${name}"`, id);
+    } else if ((overlay.scale ?? 1) !== 1 || (overlay.angle ?? 0) !== 0) {
+      warn(warnings, "effect", `approximate: pattern overlay scale or angle on "${name}"`, id);
+    }
+  });
 }
 
 function kindOf(ag: AgLayer): LayerKind {

@@ -11,6 +11,7 @@ import type {
   SmartObjectInfo,
   Warning,
 } from "./model.ts";
+import { linkLayer, linkPreview } from "./pixels.ts";
 import { assignSelectors, walkLayers } from "./selector.ts";
 
 // PSD color mode codes. They are not contiguous: 5 and 6 are unassigned.
@@ -26,11 +27,41 @@ const COLOR_MODES: Record<number, string> = {
 };
 const RGB_MODE = 3;
 
-// What the engine renders. Anything else is reported as a warning, never dropped silently.
-const SUPPORTED_ADJUSTMENTS = new Set(["curves", "vibrance"]);
-const SUPPORTED_EFFECTS = new Set(["patternOverlay"]);
-const SUPPORTED_WARPS = new Set(["none", "custom", "cylinder"]);
-const SUPPORTED_FILTERS = new Set(["gaussian blur", "perspective warp", "displace"]);
+// What the compositor renders. Anything else is reported as a warning, never dropped silently.
+// Smart objects are drawn from their stored pixels, so warps and filters are not recomputed yet.
+const SUPPORTED_BLEND_MODES = new Set<string>([
+  "pass through",
+  "normal",
+  "darken",
+  "multiply",
+  "color burn",
+  "linear burn",
+  "darker color",
+  "lighten",
+  "screen",
+  "color dodge",
+  "linear dodge",
+  "lighter color",
+  "overlay",
+  "soft light",
+  "hard light",
+  "vivid light",
+  "linear light",
+  "pin light",
+  "hard mix",
+  "difference",
+  "exclusion",
+  "subtract",
+  "divide",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
+]);
+const SUPPORTED_ADJUSTMENTS = new Set<string>();
+const SUPPORTED_EFFECTS = new Set<string>();
+const SUPPORTED_WARPS = new Set(["none"]);
+const SUPPORTED_FILTERS = new Set<string>();
 
 export interface ReadOptions {
   /** Decode layer and composite pixels and embedded files. Inspection does not need them. */
@@ -68,7 +99,9 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
 
   assignSelectors(layers);
   markSharedSources(layers);
-  return { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
+  const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
+  linkPreview(doc, raw.imageData);
+  return doc;
 }
 
 /** The only place warnings are created. */
@@ -107,18 +140,25 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
   if (kind === "text") {
     warn(warnings, "text", `unsupported: text layer "${name}" (stored pixels used)`, id);
   }
+  if (ag.vectorMask && !ag.vectorMask.disable && kind !== "fill") {
+    warn(warnings, "vector-mask", `unsupported: vector mask on "${name}"`, id);
+  }
   const blendMode = ag.blendMode ?? "normal";
   if (blendMode === "dissolve") {
     warn(warnings, "blend-mode", `approximate: dissolve blend on "${name}"`, id);
+  } else if (!SUPPORTED_BLEND_MODES.has(blendMode)) {
+    warn(warnings, "blend-mode", `unsupported: ${blendMode} blend on "${name}"`, id);
   }
-  return {
+  const layer: Layer = {
     id,
     name,
     kind,
     visible: !ag.hidden,
     blendMode,
     opacity: ag.opacity ?? 1,
+    fillOpacity: ag.fillOpacity ?? 1,
     clipping: !!ag.clipping,
+    blendClippedElements: ag.blendClippendElements ?? true,
     vectorMask: !!ag.vectorMask && !ag.vectorMask.disable,
     effects,
     ...(bounds && { bounds }),
@@ -126,6 +166,8 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
       mask: {
         disabled: !!ag.mask.disabled,
         defaultColor: ag.mask.defaultColor ?? 0,
+        density: ag.mask.userMaskDensity ?? 1,
+        feather: ag.mask.userMaskFeather ?? 0,
         ...(maskBounds && { bounds: maskBounds }),
       },
     }),
@@ -136,6 +178,8 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
     ...(smartObject && { smartObject }),
     ...(children && { children }),
   };
+  linkLayer(layer, ag);
+  return layer;
 }
 
 function kindOf(ag: AgLayer): LayerKind {

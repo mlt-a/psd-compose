@@ -21,7 +21,8 @@
     "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test"
   },
   "dependencies": {
-    "ag-psd": "^34.2.3"
+    "ag-psd": "^34.2.3",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

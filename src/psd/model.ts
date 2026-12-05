@@ -20,6 +20,10 @@ export interface MaskInfo {
   disabled: boolean;
   /** Value outside the mask bounds: 0 (hidden) or 255 (visible). */
   defaultColor: number;
+  /** 0..1. 1 leaves the mask as painted, lower values pull it towards fully visible. */
+  density: number;
+  /** Feather radius in pixels. */
+  feather: number;
 }
 
 export interface FilterInfo {
@@ -50,7 +54,11 @@ export interface Layer {
   blendMode: BlendMode;
   /** 0..1 */
   opacity: number;
+  /** 0..1. Scales the layer pixels but not its effects. */
+  fillOpacity: number;
   clipping: boolean;
+  /** For a clipping base: blend the clipped layers as a group with the base's blend mode. */
+  blendClippedElements: boolean;
   mask?: MaskInfo;
   vectorMask: boolean;
   /** Enabled layer effects, by name. */

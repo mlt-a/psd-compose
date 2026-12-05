@@ -2,8 +2,10 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writePsdUint8Array } from "ag-psd";
-import type { Layer, LinkedFile, WarpStyle } from "ag-psd";
+import type { BlendMode, Layer, LinkedFile, WarpStyle } from "ag-psd";
 import "../../src/psd/ag-runtime.ts";
+import { parsePsd } from "../../src/psd/read.ts";
+import type { PsdDocument } from "../../src/psd/model.ts";
 
 const SIZE = 64;
 let placedCount = 1000;
@@ -74,4 +76,66 @@ export async function writeFixture(
   });
   await writeFile(path, bytes);
   return path;
+}
+
+type Rgba = [number, number, number, number];
+
+export interface SolidOptions {
+  /** `[left, top, right, bottom]`. Defaults to the whole document. */
+  rect?: [number, number, number, number];
+  blendMode?: BlendMode;
+  opacity?: number;
+  fillOpacity?: number;
+  clipping?: boolean;
+  /** A mask of one value over `rect`, with the value used outside it. */
+  mask?: { rect: [number, number, number, number]; value: number; defaultColor: number };
+}
+
+/** A pixel layer of one color. `size` is the document size, used for the default rect. */
+export function solidLayer(
+  name: string,
+  rgba: Rgba,
+  options: SolidOptions = {},
+  size = SIZE,
+): Layer {
+  const [left, top, right, bottom] = options.rect ?? [0, 0, size, size];
+  const { mask } = options;
+  return {
+    name,
+    left,
+    top,
+    right,
+    bottom,
+    blendMode: options.blendMode ?? "normal",
+    opacity: options.opacity ?? 1,
+    fillOpacity: options.fillOpacity ?? 1,
+    clipping: options.clipping ?? false,
+    imageData: pixels(right - left, bottom - top, rgba),
+    ...(mask && {
+      mask: {
+        left: mask.rect[0],
+        top: mask.rect[1],
+        right: mask.rect[2],
+        bottom: mask.rect[3],
+        defaultColor: mask.defaultColor,
+        imageData: pixels(mask.rect[2] - mask.rect[0], mask.rect[3] - mask.rect[1], [
+          mask.value,
+          mask.value,
+          mask.value,
+          255,
+        ]),
+      },
+    }),
+  };
+}
+
+/** Writes and re-reads a PSD in memory, with pixels. */
+export function fixtureDocument(layers: Layer[], size = SIZE): PsdDocument {
+  const bytes = writePsdUint8Array({
+    width: size,
+    height: size,
+    children: layers,
+    imageData: pixels(size, size, [255, 255, 255, 255]),
+  });
+  return parsePsd(bytes);
 }

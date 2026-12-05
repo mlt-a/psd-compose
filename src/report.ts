@@ -1,4 +1,5 @@
 import type { Bounds, Layer, PsdDocument } from "./psd/model.ts";
+import type { DocumentVerification } from "./verify.ts";
 
 export function formatInspect(report: PsdDocument): string {
   const lines = [
@@ -26,6 +27,7 @@ function describe(layer: Layer): string {
   if (layer.bounds) parts.push(box(layer.bounds));
   if (layer.blendMode !== "normal") parts.push(layer.blendMode);
   if (layer.opacity < 1) parts.push(`opacity ${Math.round(layer.opacity * 100)}%`);
+  if (layer.fillOpacity < 1) parts.push(`fill ${Math.round(layer.fillOpacity * 100)}%`);
   if (layer.clipping) parts.push("clipped");
   if (layer.mask) parts.push(maskLabel(layer.mask));
   if (layer.vectorMask) parts.push("vector mask");
@@ -69,4 +71,20 @@ function maskLabel(mask: NonNullable<Layer["mask"]>): string {
   if (mask.disabled) notes.push("disabled");
   if (!mask.bounds) notes.push(`empty, default ${mask.defaultColor}`);
   return notes.length > 0 ? `mask (${notes.join(", ")})` : "mask";
+}
+
+export function formatVerify(result: DocumentVerification): string {
+  const lines: string[] = [];
+  if (!result.available) {
+    lines.push(`Document: no usable preview (${result.caveat ?? "none stored"})`);
+  } else {
+    const psnr = result.psnr === null ? "identical" : `${result.psnr.toFixed(1)} dB`;
+    lines.push(`Document: ${psnr} (max error ${result.maxError.toFixed(1)}, ${result.pixels} px)`);
+    if (result.caveat) lines.push(`Caveat: ${result.caveat}`);
+  }
+  if (result.missing.length > 0) {
+    lines.push("Not rendered:");
+    for (const { feature, count } of result.missing) lines.push(`  ${feature} (${count})`);
+  }
+  return lines.join("\n");
 }

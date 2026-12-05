@@ -2,7 +2,8 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writePsdUint8Array } from "ag-psd";
-import type { Layer, LinkedFile } from "ag-psd";
+import type { Layer, LinkedFile, WarpStyle } from "ag-psd";
+import "../../src/psd/ag-runtime.ts";
 
 const SIZE = 64;
 let placedCount = 1000;
@@ -32,7 +33,7 @@ export function pixelLayer(name: string, options: { hidden?: boolean } = {}): La
 
 export function smartObjectLayer(
   name: string,
-  options: { sourceId: string; hidden?: boolean; x?: number },
+  options: { sourceId: string; hidden?: boolean; x?: number; warpStyle?: WarpStyle },
 ): Layer {
   const x = options.x ?? 0;
   return {
@@ -48,7 +49,7 @@ export function smartObjectLayer(
       transform: [x, 0, x + 16, 0, x + 16, 16, x, 16],
       width: 100,
       height: 50,
-      warp: { style: "none" },
+      warp: { style: options.warpStyle ?? "none" },
     },
   };
 }

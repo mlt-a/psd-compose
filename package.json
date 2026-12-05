@@ -16,7 +16,7 @@
     "lint": "oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "test": "node --test --test-timeout=30000 \"test/**/*.test.ts\"",
+    "test": "node --test \"test/**/*.test.ts\"",
     "corpus": "node scripts/corpus.ts",
     "check": "pnpm format:check && pnpm typecheck && pnpm lint && pnpm test"
   },

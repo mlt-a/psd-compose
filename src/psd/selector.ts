@@ -1,35 +1,43 @@
 import type { Layer, PsdDocument } from "./model.ts";
 
-export function walkLayers(layers: Layer[], visit: (layer: Layer) => void): void {
+export function walkLayers<T extends { children?: T[] }>(
+  layers: T[],
+  visit: (layer: T) => void,
+): void {
   for (const layer of layers) {
     visit(layer);
     if (layer.children) walkLayers(layer.children, visit);
   }
 }
 
-export function smartObjects(doc: PsdDocument): Layer[] {
+export function smartObjectsIn(layers: Layer[]): Layer[] {
   const found: Layer[] = [];
-  walkLayers(doc.layers, (layer) => {
+  walkLayers(layers, (layer) => {
     if (layer.smartObject) found.push(layer);
   });
   return found;
 }
 
+export function smartObjects(doc: PsdDocument): Layer[] {
+  return smartObjectsIn(doc.layers);
+}
+
 /** Gives each smart object a unique selector: its name, `name#n` for duplicates, in panel order. */
 export function assignSelectors(layers: Layer[]): void {
-  const objects: Layer[] = [];
-  walkLayers(layers, (layer) => {
-    if (layer.smartObject) objects.push(layer);
-  });
+  const objects = smartObjectsIn(layers);
   const counts = new Map<string, number>();
   for (const layer of objects) counts.set(layer.name, (counts.get(layer.name) ?? 0) + 1);
+  // A unique name keeps its selector: duplicates skip any `name#n` that would collide with it.
+  const taken = new Set(objects.filter((l) => counts.get(l.name) === 1).map((l) => l.name));
   const seen = new Map<string, number>();
   for (const layer of objects) {
     if (counts.get(layer.name) === 1) {
       layer.selector = layer.name;
       continue;
     }
-    const n = (seen.get(layer.name) ?? 0) + 1;
+    let n = seen.get(layer.name) ?? 0;
+    do n++;
+    while (taken.has(`${layer.name}#${n}`));
     seen.set(layer.name, n);
     layer.selector = `${layer.name}#${n}`;
   }

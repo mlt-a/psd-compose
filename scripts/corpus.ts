@@ -3,7 +3,6 @@
 import { readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { readPsdFile } from "../src/psd/read.ts";
-import { inspectReport } from "../src/report.ts";
 import { walkLayers } from "../src/psd/selector.ts";
 
 const root = process.env.CALQUE_CORPUS;
@@ -30,7 +29,7 @@ for await (const file of psdFiles(root)) {
   const name = relative(root, file);
   const start = performance.now();
   try {
-    const report = inspectReport(await readPsdFile(file, { pixels: false }));
+    const report = await readPsdFile(file, { pixels: false });
     let layers = 0;
     let smart = 0;
     walkLayers(report.layers, (layer) => {

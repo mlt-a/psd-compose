@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readPsdFile } from "../src/psd/read.ts";
-import { formatInspect, inspectReport } from "../src/report.ts";
+import { formatInspect } from "../src/report.ts";
 import { resolveSelector, SelectorError, smartObjects } from "../src/psd/selector.ts";
 import {
   guid,
@@ -35,7 +35,7 @@ test("a hidden layer reports visible: false", async () => {
     pixelLayer("Shown"),
     pixelLayer("Masked out", { hidden: true }),
   ]);
-  const report = inspectReport(await readPsdFile(path, { pixels: false }));
+  const report = await readPsdFile(path, { pixels: false });
   const byName = new Map(report.layers.map((layer) => [layer.name, layer]));
   assert.equal(byName.get("Masked out")?.visible, false);
   assert.equal(byName.get("Shown")?.visible, true);
@@ -58,4 +58,45 @@ test("smart objects that share a source are reported as shared", async () => {
   assert.deepEqual(front.smartObject?.sharedWith, [back.id]);
   assert.deepEqual(back.smartObject?.sharedWith, [front.id]);
   assert.deepEqual(byName.get("Other")?.smartObject?.sharedWith, []);
+});
+
+test("an unknown selector lists the available smart objects", async () => {
+  const path = await writeFixture(
+    [smartObjectLayer("Logo", { sourceId: guid(5) })],
+    [linkedFile(guid(5), "a.png")],
+  );
+  const doc = await readPsdFile(path, { pixels: false });
+  assert.throws(() => resolveSelector(doc, "Missing"), /Available: "Logo"/);
+  assert.throws(() => resolveSelector(doc, "id:9999"), SelectorError);
+});
+
+test("an unsupported warp is reported as a warning, not dropped", async () => {
+  const path = await writeFixture(
+    [smartObjectLayer("Wavy", { sourceId: guid(6), warpStyle: "wave" })],
+    [linkedFile(guid(6), "a.png")],
+  );
+  const doc = await readPsdFile(path, { pixels: false });
+  const [wavy] = smartObjects(doc);
+  assert.deepEqual(
+    doc.warnings.map(({ code, layerId }) => ({ code, layerId })),
+    [{ code: "warp", layerId: wavy?.id }],
+  );
+  assert.match(formatInspect(doc), /unsupported: wave warp on "Wavy"/);
+});
+
+test("smart objects inside groups are found and listed in panel order", async () => {
+  const path = await writeFixture(
+    [
+      { name: "Group", children: [smartObjectLayer("Inner", { sourceId: guid(7) })] },
+      pixelLayer("Bottom"),
+    ],
+    [linkedFile(guid(7), "a.png")],
+  );
+  const doc = await readPsdFile(path, { pixels: false });
+  // Layers are written bottom to top, so the panel lists the last one first.
+  assert.deepEqual(
+    doc.layers.map((layer) => layer.name),
+    ["Bottom", "Group"],
+  );
+  assert.equal(resolveSelector(doc, "Inner").name, "Inner");
 });

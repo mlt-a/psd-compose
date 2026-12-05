@@ -1,28 +1,29 @@
 import { readFile } from "node:fs/promises";
-import { initializeCanvas, readPsd } from "ag-psd";
-import type { Layer as AgLayer, LayerEffectsInfo, PlacedLayer, Psd } from "ag-psd";
-import type { Bounds, Layer, LayerKind, PsdDocument, Quad, SmartObjectInfo } from "./model.ts";
+import { readPsd } from "ag-psd";
+import type { Color, Layer as AgLayer, LayerEffectsInfo, PlacedLayer } from "ag-psd";
+import "./ag-runtime.ts";
+import type {
+  Bounds,
+  Layer,
+  LayerKind,
+  PsdDocument,
+  Quad,
+  SmartObjectInfo,
+  Warning,
+} from "./model.ts";
 import { assignSelectors, walkLayers } from "./selector.ts";
 
-// ag-psd allocates 8-bit pixel buffers through a canvas. Node has none: plain arrays do the job.
-initializeCanvas(
-  () => {
-    throw new Error("canvas is not available in Node");
-  },
-  // The DOM ImageData type is not in this project's libs.
-  (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }) as never,
-);
-
-const COLOR_MODES = [
-  "bitmap",
-  "grayscale",
-  "indexed",
-  "rgb",
-  "cmyk",
-  "multichannel",
-  "duotone",
-  "lab",
-];
+// PSD color mode codes. They are not contiguous: 5 and 6 are unassigned.
+const COLOR_MODES: Record<number, string> = {
+  0: "bitmap",
+  1: "grayscale",
+  2: "indexed",
+  3: "rgb",
+  4: "cmyk",
+  7: "multichannel",
+  8: "duotone",
+  9: "lab",
+};
 const RGB_MODE = 3;
 
 // What the engine renders. Anything else is reported as a warning, never dropped silently.
@@ -48,86 +49,93 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
     skipCompositeImageData: !pixels,
     skipLinkedFilesData: !pixels,
   });
-  const warnings: string[] = [];
+  const warnings: Warning[] = [];
   const colorMode = COLOR_MODES[raw.colorMode ?? RGB_MODE] ?? "unknown";
   const bitsPerChannel = raw.bitsPerChannel ?? 8;
   if (raw.colorMode !== undefined && raw.colorMode !== RGB_MODE) {
-    warnings.push(`unsupported: ${colorMode} color mode`);
+    warn(warnings, "color-mode", `unsupported: ${colorMode} color mode`);
   }
-  if (bitsPerChannel !== 8) warnings.push(`unsupported: ${bitsPerChannel}-bit channels`);
+  if (bitsPerChannel !== 8) {
+    warn(warnings, "bit-depth", `unsupported: ${bitsPerChannel}-bit channels`);
+  }
 
-  const used = new Set<number>();
-  walkAg(raw.children ?? [], (layer) => {
-    if (layer.id !== undefined) used.add(layer.id);
+  let maxId = 0;
+  walkLayers(raw.children ?? [], (layer) => {
+    if (layer.id !== undefined && layer.id > maxId) maxId = layer.id;
   });
-  let nextId = Math.max(0, ...used) + 1;
-  const layers = normalize(raw, raw.children ?? [], warnings, () => nextId++);
+  let nextId = maxId + 1;
+  const layers = normalize(raw.children ?? [], warnings, () => nextId++);
 
   assignSelectors(layers);
   markSharedSources(layers);
-  return { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings, raw };
+  return { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
 }
 
-function walkAg(layers: AgLayer[], visit: (layer: AgLayer) => void): void {
-  for (const layer of layers) {
-    visit(layer);
-    if (layer.children) walkAg(layer.children, visit);
-  }
+/** The only place warnings are created. */
+function warn(warnings: Warning[], code: string, message: string, layerId?: number): void {
+  warnings.push({ code, message, ...(layerId !== undefined && { layerId }) });
 }
 
-function normalize(
-  psd: Psd,
-  agLayers: AgLayer[],
-  warnings: string[],
-  newId: () => number,
-): Layer[] {
+function normalize(agLayers: AgLayer[], warnings: Warning[], newId: () => number): Layer[] {
   // ag-psd lists layers bottom to top, the layers panel top to bottom.
-  return agLayers.toReversed().map((ag) => {
-    const name = ag.name ?? "";
-    const layer: Layer = {
-      id: ag.id ?? newId(),
-      name,
-      kind: kindOf(ag),
-      visible: !ag.hidden,
-      blendMode: ag.blendMode ?? "normal",
-      opacity: ag.opacity ?? 1,
-      clipping: !!ag.clipping,
-      vectorMask: !!ag.vectorMask && !ag.vectorMask.disable,
-      effects: enabledEffects(ag.effects),
-    };
-    const bounds = boundsOf(ag);
-    if (bounds) layer.bounds = bounds;
-    if (ag.mask) {
-      const maskBounds = boundsOf(ag.mask);
-      layer.mask = {
+  return agLayers.toReversed().map((ag) => normalizeLayer(ag, warnings, newId));
+}
+
+function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): Layer {
+  const id = ag.id ?? newId();
+  const name = ag.name ?? "";
+  const kind = kindOf(ag);
+  const bounds = boundsOf(ag);
+  const maskBounds = ag.mask && boundsOf(ag.mask);
+  const fill = ag.vectorFill;
+  if (fill && fill.type !== "color") {
+    warn(warnings, "fill", `unsupported: ${fill.type} fill on "${name}"`, id);
+  }
+  const adjustment = ag.adjustment?.type;
+  if (adjustment && !SUPPORTED_ADJUSTMENTS.has(adjustment)) {
+    warn(warnings, "adjustment", `unsupported: ${adjustment} adjustment on "${name}"`, id);
+  }
+  const smartObject = ag.placedLayer && smartObjectOf(ag.placedLayer, name, id, warnings);
+  const children = ag.children && normalize(ag.children, warnings, newId);
+  const effects = enabledEffects(ag.effects);
+
+  for (const effect of effects) {
+    if (!SUPPORTED_EFFECTS.has(effect)) {
+      warn(warnings, "effect", `unsupported: ${effect} on "${name}"`, id);
+    }
+  }
+  if (kind === "text") {
+    warn(warnings, "text", `unsupported: text layer "${name}" (stored pixels used)`, id);
+  }
+  const blendMode = ag.blendMode ?? "normal";
+  if (blendMode === "dissolve") {
+    warn(warnings, "blend-mode", `approximate: dissolve blend on "${name}"`, id);
+  }
+  return {
+    id,
+    name,
+    kind,
+    visible: !ag.hidden,
+    blendMode,
+    opacity: ag.opacity ?? 1,
+    clipping: !!ag.clipping,
+    vectorMask: !!ag.vectorMask && !ag.vectorMask.disable,
+    effects,
+    ...(bounds && { bounds }),
+    ...(ag.mask && {
+      mask: {
         disabled: !!ag.mask.disabled,
         defaultColor: ag.mask.defaultColor ?? 0,
         ...(maskBounds && { bounds: maskBounds }),
-      };
-    }
-    if (ag.vectorFill) {
-      const fill = ag.vectorFill;
-      layer.fill =
-        fill.type === "color" ? { type: "color", color: hex(fill.color) } : { type: fill.type };
-      if (fill.type !== "color") warnings.push(`unsupported: ${fill.type} fill on "${name}"`);
-    }
-    if (ag.adjustment) {
-      layer.adjustment = ag.adjustment.type;
-      if (!SUPPORTED_ADJUSTMENTS.has(ag.adjustment.type)) {
-        warnings.push(`unsupported: ${ag.adjustment.type} adjustment on "${name}"`);
-      }
-    }
-    if (ag.placedLayer) layer.smartObject = smartObjectOf(psd, ag.placedLayer, name, warnings);
-    if (ag.children) layer.children = normalize(psd, ag.children, warnings, newId);
-
-    for (const effect of layer.effects) {
-      if (!SUPPORTED_EFFECTS.has(effect)) warnings.push(`unsupported: ${effect} on "${name}"`);
-    }
-    if (layer.kind === "text")
-      warnings.push(`unsupported: text layer "${name}" (stored pixels used)`);
-    if (layer.blendMode === "dissolve") warnings.push(`approximate: dissolve blend on "${name}"`);
-    return layer;
-  });
+      },
+    }),
+    ...(fill && {
+      fill: fill.type === "color" ? { type: "color", color: hex(fill.color) } : { type: fill.type },
+    }),
+    ...(adjustment && { adjustment }),
+    ...(smartObject && { smartObject }),
+    ...(children && { children }),
+  };
 }
 
 function kindOf(ag: AgLayer): LayerKind {
@@ -160,10 +168,9 @@ function enabledEffects(effects: LayerEffectsInfo | undefined): string[] {
     .map(([key]) => key);
 }
 
-function hex(color: object): string {
-  const c = color as Record<string, number>;
-  if (c.r === undefined || c.g === undefined || c.b === undefined) return "unknown";
-  return `#${[c.r, c.g, c.b]
+function hex(color: Color): string {
+  if (!("r" in color)) return "unknown";
+  return `#${[color.r, color.g, color.b]
     .map((v) =>
       Math.round(Math.min(255, Math.max(0, v)))
         .toString(16)
@@ -173,10 +180,10 @@ function hex(color: object): string {
 }
 
 function smartObjectOf(
-  psd: Psd,
   placed: PlacedLayer,
   name: string,
-  warnings: string[],
+  layerId: number,
+  warnings: Warning[],
 ): SmartObjectInfo {
   const points = placed.nonAffineTransform ?? placed.transform;
   const quad: Quad = [
@@ -186,22 +193,23 @@ function smartObjectOf(
     [points[6] ?? 0, points[7] ?? 0],
   ];
   const style = placed.warp?.style ?? "none";
-  const warp: SmartObjectInfo["warp"] = { style };
   const mesh = placed.warp?.customEnvelopeWarp?.meshPoints;
-  if (mesh) warp.meshPoints = mesh.length;
-  if (!SUPPORTED_WARPS.has(style)) warnings.push(`unsupported: ${style} warp on "${name}"`);
+  const warp: SmartObjectInfo["warp"] = { style, ...(mesh && { meshPoints: mesh.length }) };
+  if (!SUPPORTED_WARPS.has(style)) {
+    warn(warnings, "warp", `unsupported: ${style} warp on "${name}"`, layerId);
+  }
 
   const filters = (placed.filter?.list ?? []).map((filter) => ({
     type: filter.type,
     enabled: filter.enabled && (placed.filter?.enabled ?? true),
   }));
   for (const filter of filters) {
-    if (!SUPPORTED_FILTERS.has(filter.type)) {
-      warnings.push(`unsupported: ${filter.type} smart filter on "${name}"`);
+    if (filter.enabled && !SUPPORTED_FILTERS.has(filter.type)) {
+      warn(warnings, "filter", `unsupported: ${filter.type} smart filter on "${name}"`, layerId);
     }
   }
 
-  const info: SmartObjectInfo = {
+  return {
     sourceId: placed.id,
     contentWidth: placed.width ?? 0,
     contentHeight: placed.height ?? 0,
@@ -210,22 +218,22 @@ function smartObjectOf(
     filters,
     sharedWith: [],
   };
-  const sourceName = psd.linkedFiles?.find((file) => file.id === placed.id)?.name;
-  if (sourceName) info.sourceName = sourceName;
-  return info;
 }
 
 function markSharedSources(layers: Layer[]): void {
-  const bySource = new Map<string, Layer[]>();
+  const bySource = new Map<string, { layer: Layer; smartObject: SmartObjectInfo }[]>();
   walkLayers(layers, (layer) => {
-    if (!layer.smartObject) return;
-    const group = bySource.get(layer.smartObject.sourceId) ?? [];
-    group.push(layer);
-    bySource.set(layer.smartObject.sourceId, group);
+    const { smartObject } = layer;
+    if (!smartObject) return;
+    const group = bySource.get(smartObject.sourceId) ?? [];
+    group.push({ layer, smartObject });
+    bySource.set(smartObject.sourceId, group);
   });
   for (const group of bySource.values()) {
-    for (const layer of group) {
-      layer.smartObject!.sharedWith = group.filter((other) => other !== layer).map((o) => o.id);
+    for (const { layer, smartObject } of group) {
+      smartObject.sharedWith = group
+        .filter((other) => other.layer !== layer)
+        .map((o) => o.layer.id);
     }
   }
 }

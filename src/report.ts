@@ -1,20 +1,6 @@
 import type { Bounds, Layer, PsdDocument } from "./psd/model.ts";
 
-export interface InspectReport {
-  width: number;
-  height: number;
-  colorMode: string;
-  bitsPerChannel: number;
-  layers: Layer[];
-  warnings: string[];
-}
-
-export function inspectReport(doc: PsdDocument): InspectReport {
-  const { width, height, colorMode, bitsPerChannel, layers, warnings } = doc;
-  return { width, height, colorMode, bitsPerChannel, layers, warnings };
-}
-
-export function formatInspect(report: InspectReport): string {
+export function formatInspect(report: PsdDocument): string {
   const lines = [
     `${report.width}x${report.height} ${report.colorMode} ${report.bitsPerChannel}-bit`,
     "Layers (top to bottom):",
@@ -29,7 +15,7 @@ export function formatInspect(report: InspectReport): string {
   };
   walk(report.layers, 0);
   if (report.warnings.length > 0) {
-    lines.push("Warnings:", ...report.warnings.map((warning) => `  ${warning}`));
+    lines.push("Warnings:", ...report.warnings.map((warning) => `  ${warning.message}`));
   }
   return lines.join("\n");
 }
@@ -79,10 +65,8 @@ function round(n: number): number {
 }
 
 function maskLabel(mask: NonNullable<Layer["mask"]>): string {
-  const state = [
-    mask.disabled && "disabled",
-    !mask.bounds && `empty, default ${mask.defaultColor}`,
-  ];
-  const notes = state.filter(Boolean).join(", ");
-  return notes ? `mask (${notes})` : "mask";
+  const notes: string[] = [];
+  if (mask.disabled) notes.push("disabled");
+  if (!mask.bounds) notes.push(`empty, default ${mask.defaultColor}`);
+  return notes.length > 0 ? `mask (${notes.join(", ")})` : "mask";
 }

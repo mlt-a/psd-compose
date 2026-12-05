@@ -18,12 +18,11 @@ Requires Node 22.18 or later.
 
 ### `calque inspect <psd> [--json]`
 
-Lists the layer tree, top to bottom, as in the Photoshop layers panel.
+Lists the layer tree, top to bottom, as in the Photoshop layers panel, with smart object selectors and warnings for features the engine does not render.
 
-- Per layer: id, name, kind, bounds, visibility, blend mode, opacity, mask, clipping.
-- Per smart object: a unique selector, the document-space quad, the content size, the warp style, smart filters and the other layers that share its source.
-- Fill colors, adjustment types and enabled layer effects.
-- Warnings for features the engine does not render (`unsupported: ...`).
+```sh
+calque inspect mockup.psd
+```
 
 A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`.
 

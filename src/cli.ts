@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { readPsdFile } from "./psd/read.ts";
-import { formatInspect, inspectReport } from "./report.ts";
+import { formatInspect } from "./report.ts";
 
 const USAGE = `Usage: calque <command> [options]
 
 Commands:
   inspect <psd> [--json]   List layers, smart objects, selectors and warnings
 `;
+
+class UsageError extends Error {}
 
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -16,14 +18,20 @@ async function main(argv: string[]): Promise<number> {
     return command === undefined ? 2 : 0;
   }
   if (command === "inspect") {
-    const { values, positionals } = parseArgs({
-      args: rest,
-      options: { json: { type: "boolean" } },
-      allowPositionals: true,
-    });
+    let parsed;
+    try {
+      parsed = parseArgs({
+        args: rest,
+        options: { json: { type: "boolean" } },
+        allowPositionals: true,
+      });
+    } catch (error) {
+      throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
+    const { values, positionals } = parsed;
     const [file] = positionals;
     if (!file || positionals.length > 1) throw new UsageError("inspect takes one PSD path");
-    const report = inspectReport(await readPsdFile(file, { pixels: false }));
+    const report = await readPsdFile(file, { pixels: false });
     process.stdout.write(
       values.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInspect(report)}\n`,
     );
@@ -31,8 +39,6 @@ async function main(argv: string[]): Promise<number> {
   }
   throw new UsageError(`unknown command "${command}"`);
 }
-
-class UsageError extends Error {}
 
 main(process.argv.slice(2)).then(
   (code) => {

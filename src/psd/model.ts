@@ -1,6 +1,4 @@
-import type { BlendMode, Psd } from "ag-psd";
-
-export type { BlendMode };
+import type { BlendMode } from "ag-psd";
 
 export interface Bounds {
   left: number;
@@ -9,7 +7,7 @@ export interface Bounds {
   bottom: number;
 }
 
-export type Point = readonly [x: number, y: number];
+type Point = readonly [x: number, y: number];
 
 /** Document-space corners in the order top-left, top-right, bottom-right, bottom-left. */
 export type Quad = readonly [Point, Point, Point, Point];
@@ -32,8 +30,6 @@ export interface FilterInfo {
 export interface SmartObjectInfo {
   /** Identifier of the embedded content. Layers that share it are linked. */
   sourceId: string;
-  /** Name of the embedded or linked file, when known. */
-  sourceName?: string;
   contentWidth: number;
   contentHeight: number;
   quad: Quad;
@@ -66,6 +62,14 @@ export interface Layer {
   children?: Layer[];
 }
 
+export interface Warning {
+  /** Stable machine-readable category, for example `fill` or `warp`. */
+  code: string;
+  /** The layer the warning is about, when there is one. */
+  layerId?: number;
+  message: string;
+}
+
 export interface PsdDocument {
   width: number;
   height: number;
@@ -73,7 +77,5 @@ export interface PsdDocument {
   bitsPerChannel: number;
   /** Top to bottom. */
   layers: Layer[];
-  warnings: string[];
-  /** The ag-psd tree, for later stages that need pixels and descriptors. */
-  raw: Psd;
+  warnings: Warning[];
 }

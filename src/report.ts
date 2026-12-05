@@ -1,5 +1,5 @@
 import type { Bounds, Layer, PsdDocument } from "./psd/model.ts";
-import type { DocumentVerification } from "./verify.ts";
+import type { DocumentVerification, LayerVerification } from "./verify.ts";
 
 export function formatInspect(report: PsdDocument): string {
   const lines = [
@@ -73,18 +73,38 @@ function maskLabel(mask: NonNullable<Layer["mask"]>): string {
   return notes.length > 0 ? `mask (${notes.join(", ")})` : "mask";
 }
 
-export function formatVerify(result: DocumentVerification): string {
+export function formatVerify(
+  result: DocumentVerification,
+  layers: LayerVerification[] = [],
+): string {
   const lines: string[] = [];
   if (!result.available) {
     lines.push(`Document: no usable preview (${result.caveat ?? "none stored"})`);
   } else {
-    const psnr = result.psnr === null ? "identical" : `${result.psnr.toFixed(1)} dB`;
-    lines.push(`Document: ${psnr} (max error ${result.maxError.toFixed(1)}, ${result.pixels} px)`);
+    const psnr = dbOrIdentical(result.psnr);
+    lines.push(
+      `Document: ${psnr}, ${dbOrIdentical(result.psnrQuarter)} at 1/4 (max error ${result.maxError.toFixed(1)}, ${result.pixels} px)`,
+    );
     if (result.caveat) lines.push(`Caveat: ${result.caveat}`);
   }
   if (result.missing.length > 0) {
     lines.push("Not rendered:");
     for (const { feature, count } of result.missing) lines.push(`  ${feature} (${count})`);
   }
+  if (layers.length > 0) {
+    lines.push("Smart objects, recomputed from their content vs the stored pixels:");
+    for (const layer of layers) lines.push(`  ${formatLayer(layer)}`);
+  }
   return lines.join("\n");
+}
+
+function formatLayer(layer: LayerVerification): string {
+  const head = `${layer.selector} [${layer.kind}]`;
+  if (!layer.available) return `${head} not compared: ${layer.reason}`;
+  const psnr = dbOrIdentical(layer.psnr);
+  return `${head} ${psnr}, ${dbOrIdentical(layer.psnrQuarter)} at 1/4 (max error ${layer.maxError.toFixed(1)}, ${layer.pixels} px)`;
+}
+
+function dbOrIdentical(psnr: number | null): string {
+  return psnr === null ? "identical" : `${psnr.toFixed(1)} dB`;
 }

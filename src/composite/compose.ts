@@ -1,7 +1,8 @@
 import type { BlendMode, PixelData } from "ag-psd";
 import { layerImage, previewImage } from "../psd/pixels.ts";
-import type { Layer, PsdDocument } from "../psd/model.ts";
+import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
+import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
 import type { Band, Raster } from "../raster/buffer.ts";
 import { blendFunction, blendRow } from "./blend.ts";
 import { adjustmentOf } from "./adjust.ts";
@@ -29,19 +30,35 @@ interface DrawOptions {
   isolate?: boolean;
 }
 
+export interface ComposeOptions {
+  /** Draw smart objects from the pixels Photoshop stored, not from their recomputed render. */
+  storedPixels?: boolean;
+}
+
 interface Context {
   doc: PsdDocument;
+  storedPixels: boolean;
   width: number;
   masks: Map<Layer, MaskPlane[]>;
   free: Float32Array[];
 }
 
 /** Composes the document strip by strip, so memory does not grow with the image height. */
-export function composeBands(doc: PsdDocument, onBand: (band: Band) => void): void {
+export function composeBands(
+  doc: PsdDocument,
+  onBand: (band: Band) => void,
+  options: ComposeOptions = {},
+): void {
   if (doc.bitsPerChannel !== 8) {
     throw new Error(`Cannot render a ${doc.bitsPerChannel}-bit document: only 8-bit is supported`);
   }
-  const ctx: Context = { doc, width: doc.width, masks: new Map(), free: [] };
+  const ctx: Context = {
+    doc,
+    storedPixels: !!options.storedPixels,
+    width: doc.width,
+    masks: new Map(),
+    free: [],
+  };
   for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
     const canvas = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
     if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
@@ -51,13 +68,13 @@ export function composeBands(doc: PsdDocument, onBand: (band: Band) => void): vo
   }
 }
 
-export function renderDocument(doc: PsdDocument): Raster {
+export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): Raster {
   const raster: Raster = {
     width: doc.width,
     height: doc.height,
     data: new Uint8ClampedArray(doc.width * doc.height * 4),
   };
-  composeBands(doc, (band) => storeBand(band, raster));
+  composeBands(doc, (band) => storeBand(band, raster), options);
   return raster;
 }
 
@@ -170,10 +187,25 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
   });
 }
 
+/** The recomputed pixels of a smart object, or `undefined` to draw its stored pixels. */
+function smartObjectPixels(ctx: Context, layer: Layer) {
+  if (ctx.storedPixels || unrenderable(layer)) return undefined;
+  const render = renderSmartObject(ctx.doc, layer);
+  if ("pixels" in render) return render.pixels;
+  const message = `unsupported: smart object content on "${layer.name}" (${render.reason}, stored pixels used)`;
+  if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === message)) {
+    ctx.doc.warnings.push({ code: "smart-object", layerId: layer.id, message });
+  }
+  return undefined;
+}
+
 function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
-  const image = layerImage(layer);
-  if (image && layer.bounds) {
-    return imageSource(ctx, layer, image, layer.fillOpacity, patternOverlayOf(ctx.doc, layer));
+  const rendered = layer.smartObject && smartObjectPixels(ctx, layer);
+  const image = rendered ? rendered.image : layerImage(layer);
+  const bounds = rendered ? rendered.bounds : layer.bounds;
+  if (image && bounds) {
+    const effect = patternOverlayOf(ctx.doc, layer);
+    return imageSource(ctx, bounds, image, layer.fillOpacity, effect);
   }
   const color = layer.kind === "fill" ? layer.fill?.color : undefined;
   // The reader writes "unknown" for a color that is not RGB.
@@ -274,12 +306,12 @@ function blendSource(
 
 function imageSource(
   ctx: Context,
-  layer: Layer,
+  bounds: Bounds,
   image: { width: number; height: number; data: ArrayLike<number> },
   fillOpacity: number,
   effect?: RowEffect,
 ): RowSource {
-  const { left, top } = layer.bounds!;
+  const { left, top } = bounds;
   const xa = Math.max(0, left);
   const xb = Math.min(ctx.width, left + image.width);
   const scale = fillOpacity / 255;

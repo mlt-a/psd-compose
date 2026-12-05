@@ -4,15 +4,20 @@ import { renderDocument } from "./composite/compose.ts";
 import { writePng } from "./image-io.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { formatInspect, formatVerify } from "./report.ts";
-import { verifyDocument } from "./verify.ts";
+import { verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: calque <command> [options]
 
 Commands:
   inspect <psd> [--json]   List layers, smart objects, selectors and warnings
-  render <psd> --out <png> [--width N]
+  render <psd> --out <png> [--width N] [--stored-pixels]
                            Compose the layers and write a PNG
-  verify <psd> [--json]    Compare the render with the preview stored in the file
+  verify <psd> [--json] [--stored-pixels]
+                           Compare the render with the preview stored in the file, and each
+                           smart object with the pixels stored for it
+
+Smart objects are recomputed from their content. --stored-pixels draws the pixels Photoshop
+stored instead.
 `;
 
 class UsageError extends Error {}
@@ -48,17 +53,25 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === "verify") {
-    const { values, file } = parse(rest, { json: { type: "boolean" } }, "verify");
-    const result = verifyDocument(await readPsdFile(file));
+    const { values, file } = parse(
+      rest,
+      { json: { type: "boolean" }, "stored-pixels": { type: "boolean" } },
+      "verify",
+    );
+    const doc = await readPsdFile(file);
+    const result = verifyDocument(doc, { storedPixels: values["stored-pixels"] });
+    const layers = verifyLayers(doc);
     process.stdout.write(
-      values.json ? `${JSON.stringify(result, null, 2)}\n` : `${formatVerify(result)}\n`,
+      values.json
+        ? `${JSON.stringify({ ...result, layers }, null, 2)}\n`
+        : `${formatVerify(result, layers)}\n`,
     );
     return 0;
   }
   if (command === "render") {
     const { values, file } = parse(
       rest,
-      { out: { type: "string" }, width: { type: "string" } },
+      { out: { type: "string" }, width: { type: "string" }, "stored-pixels": { type: "boolean" } },
       "render",
     );
     if (!values.out) throw new UsageError("render needs --out <png>");
@@ -67,7 +80,7 @@ async function main(argv: string[]): Promise<number> {
       throw new UsageError("--width must be a positive integer");
     }
     const doc = await readPsdFile(file);
-    const raster = renderDocument(doc);
+    const raster = renderDocument(doc, { storedPixels: values["stored-pixels"] });
     await writePng(values.out, raster, width);
     const outWidth = width ?? raster.width;
     const report = {

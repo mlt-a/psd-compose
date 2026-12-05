@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { readPsd } from "ag-psd";
 import type { Color, Layer as AgLayer, LayerEffectsInfo, PlacedLayer } from "ag-psd";
 import "./ag-runtime.ts";
+import { decodeImage, sniffFormat } from "../image-io.ts";
+import { meshGridOf } from "../smart-object/mesh.ts";
 import type {
   Bounds,
   Layer,
@@ -11,7 +13,16 @@ import type {
   SmartObjectInfo,
   Warning,
 } from "./model.ts";
-import { linkLayer, linkPatterns, linkPreview, patternOverlayData, patternTile } from "./pixels.ts";
+import {
+  linkDecodedImage,
+  linkLayer,
+  linkLinkedFiles,
+  linkPatterns,
+  linkPreview,
+  linkedFileData,
+  patternOverlayData,
+  patternTile,
+} from "./pixels.ts";
 import { assignSelectors, walkLayers } from "./selector.ts";
 
 // PSD color mode codes. They are not contiguous: 5 and 6 are unassigned.
@@ -28,7 +39,8 @@ const COLOR_MODES: Record<number, string> = {
 const RGB_MODE = 3;
 
 // What the compositor renders. Anything else is reported as a warning, never dropped silently.
-// Smart objects are drawn from their stored pixels, so warps and filters are not recomputed yet.
+// Smart objects are recomputed from their content through the mesh and the placement quad.
+// Filters are not recomputed yet: a layer with one keeps its stored pixels.
 const SUPPORTED_BLEND_MODES = new Set<string>([
   "pass through",
   "normal",
@@ -60,7 +72,7 @@ const SUPPORTED_BLEND_MODES = new Set<string>([
 ]);
 const SUPPORTED_ADJUSTMENTS = new Set(["curves", "vibrance"]);
 const SUPPORTED_EFFECTS = new Set(["patternOverlay"]);
-const SUPPORTED_WARPS = new Set(["none"]);
+const SUPPORTED_WARPS = new Set(["none", "custom"]);
 const SUPPORTED_FILTERS = new Set<string>();
 
 export interface ReadOptions {
@@ -69,7 +81,27 @@ export interface ReadOptions {
 }
 
 export async function readPsdFile(path: string, options: ReadOptions = {}): Promise<PsdDocument> {
-  return parsePsd(await readFile(path), options);
+  const doc = parsePsd(await readFile(path), options);
+  if (options.pixels !== false) await decodeImageContents(doc);
+  return doc;
+}
+
+/** PNG and JPEG contents decode asynchronously, so the sync compositor finds them ready. */
+async function decodeImageContents(doc: PsdDocument): Promise<void> {
+  const sources = new Set<string>();
+  walkLayers(doc.layers, (layer) => {
+    if (layer.smartObject) sources.add(layer.smartObject.sourceId);
+  });
+  await Promise.all(
+    [...sources].map(async (id) => {
+      const data = linkedFileData(doc, id);
+      const format = data && sniffFormat(data);
+      if (!data || (format !== "png" && format !== "jpeg")) return;
+      // A file that does not decode is reported when the layer is rendered.
+      const raster = await decodeImage(data).catch(() => undefined);
+      if (raster) linkDecodedImage(doc, id, raster);
+    }),
+  );
 }
 
 export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}): PsdDocument {
@@ -102,6 +134,7 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
   const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
   linkPreview(doc, raw.imageData);
   linkPatterns(doc, raw.patterns);
+  linkLinkedFiles(doc, raw.linkedFiles);
   warnPatternOverlays(doc, warnings);
   return doc;
 }
@@ -278,6 +311,10 @@ function smartObjectOf(
   const warp: SmartObjectInfo["warp"] = { style, ...(mesh && { meshPoints: mesh.length }) };
   if (!SUPPORTED_WARPS.has(style)) {
     warn(warnings, "warp", `unsupported: ${style} warp on "${name}"`, layerId);
+  } else if (style === "custom" && !meshGridOf(placed.warp)) {
+    warn(warnings, "warp", `unsupported: custom warp without a usable mesh on "${name}"`, layerId);
+  } else if (placed.warp?.customEnvelopeWarp?.quiltSliceX?.length) {
+    warn(warnings, "warp", `approximate: quilt warp slices on "${name}"`, layerId);
   }
 
   const filters = (placed.filter?.list ?? []).map((filter) => ({

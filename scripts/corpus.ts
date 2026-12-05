@@ -1,11 +1,12 @@
-// Runs the document oracle (`calque verify`) on every PSD under $CALQUE_CORPUS and prints a
-// markdown table. An optional argument keeps only the files whose path contains it.
+// Runs the document and layer oracles (`calque verify`) on every PSD under $CALQUE_CORPUS and
+// prints a markdown table, then a summary of the layer oracle by placement. An optional argument keeps only the files whose path contains it.
 // The corpus is real-world PSD files that are never committed.
 import { readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { readPsdFile } from "../src/psd/read.ts";
 import { walkLayers } from "../src/psd/selector.ts";
-import { verifyDocument } from "../src/verify.ts";
+import { verifyDocument, verifyLayers } from "../src/verify.ts";
+import type { LayerVerification } from "../src/verify.ts";
 
 const root = process.env.CALQUE_CORPUS;
 if (!root) {
@@ -24,11 +25,13 @@ async function* psdFiles(dir: string): AsyncGenerator<string> {
 
 const filter = process.argv[2];
 const QUALITY_DB = 40;
+const LAYER_DB = 33;
+const compared: { file: string; layer: LayerVerification }[] = [];
 
 console.log(
-  "| file | size | layers | smart objects | PSNR dB | max error | ms | oracle | not rendered |",
+  "| file | size | layers | smart objects | PSNR dB | PSNR 1/4 dB | max error | ms | oracle | layer dB 1/4 (min) | not rendered |",
 );
-console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
 
 let clean = 0;
 let cleanPassing = 0;
@@ -48,31 +51,64 @@ for await (const file of psdFiles(root)) {
       if (layer.smartObject) smart++;
     });
     const result = verifyDocument(report);
+    const layerResults = verifyLayers(report);
+    for (const layer of layerResults) if (layer.available) compared.push({ file: name, layer });
+    const measured = layerResults.filter((l) => l.available && l.psnrQuarter !== null);
+    const worst =
+      measured.length > 0 ? Math.min(...measured.map((l) => l.psnrQuarter!)).toFixed(1) : "-";
     const ms = Math.round(performance.now() - start);
     const psnr = !result.available
       ? "no preview"
       : result.psnr === null
         ? "inf"
         : result.psnr.toFixed(1);
+    const quarter = !result.available
+      ? "-"
+      : result.psnrQuarter === null
+        ? "inf"
+        : result.psnrQuarter.toFixed(1);
     const missing = result.missing.map(({ feature, count }) => `${feature} x${count}`).join("; ");
     const oracle = result.caveat ?? (result.available ? "ok" : "no preview");
     if (result.missing.length === 0 && result.available && !result.caveat) {
       clean++;
-      if (result.psnr === null || result.psnr >= QUALITY_DB) cleanPassing++;
+      if (result.psnrQuarter === null || result.psnrQuarter >= QUALITY_DB) cleanPassing++;
     }
     console.log(
-      `| ${name} | ${report.width}x${report.height} | ${layers} | ${smart} | ${psnr} | ${result.maxError.toFixed(0)} | ${ms} | ${oracle} | ${missing} |`,
+      `| ${name} | ${report.width}x${report.height} | ${layers} | ${smart} | ${psnr} | ${quarter} | ${result.maxError.toFixed(0)} | ${ms} | ${oracle} | ${worst} | ${missing} |`,
     );
     read++;
   } catch (error) {
     errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
-    console.log(`| ${name} | ERROR | | | | | | | |`);
+    console.log(`| ${name} | ERROR | | | | | | | | |`);
   }
 }
 
 console.log(`\n${read} files read, ${errors.length} errors`);
 console.log(
-  `${cleanPassing} of ${clean} files with a meaningful oracle and no missing feature reach ${QUALITY_DB} dB`,
+  `${cleanPassing} of ${clean} files with a meaningful oracle and no missing feature reach ${QUALITY_DB} dB at 1/4`,
 );
+
+console.log("\nLayer oracle at 1/4 (recomputed smart object vs stored pixels):");
+console.log("| placement | layers | min dB | median dB | max dB | below 33 dB |");
+console.log("| --- | --- | --- | --- | --- | --- |");
+for (const kind of ["perspective", "mesh", "plain"]) {
+  const group = compared.filter(({ layer }) => layer.kind === kind);
+  const values = group.map(({ layer }) => layer.psnrQuarter ?? Infinity).toSorted((a, b) => a - b);
+  const db = (v: number | undefined) =>
+    v === undefined ? "-" : Number.isFinite(v) ? v.toFixed(1) : "inf";
+  const median = values[Math.floor(values.length / 2)];
+  const below = values.filter((v) => v < LAYER_DB).length;
+  console.log(
+    `| ${kind} | ${values.length} | ${db(values[0])} | ${db(median)} | ${db(values.at(-1))} | ${below} |`,
+  );
+}
+console.log(`\nLayers below ${LAYER_DB} dB:`);
+for (const { file, layer } of compared) {
+  if (layer.psnrQuarter !== null && layer.psnrQuarter < LAYER_DB) {
+    console.log(
+      `- ${file} ${layer.selector} [${layer.kind}] ${layer.psnrQuarter.toFixed(1)} dB at 1/4 (${layer.psnr?.toFixed(1)} raw)`,
+    );
+  }
+}
 for (const error of errors) console.log(`- ${error}`);
 process.exitCode = errors.length > 0 ? 1 : 0;

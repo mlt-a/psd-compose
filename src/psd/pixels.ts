@@ -3,9 +3,12 @@ import type {
   Layer as AgLayer,
   LayerEffectPatternOverlay,
   LayerVectorMask,
+  LinkedFile,
   PatternInfo,
   PixelData,
+  PlacedLayer,
 } from "ag-psd";
+import type { Raster } from "../raster/buffer.ts";
 import type { Layer, PsdDocument } from "./model.ts";
 
 // The normalized model carries no pixels. They stay on the ag-psd nodes, reached through these
@@ -13,6 +16,9 @@ import type { Layer, PsdDocument } from "./model.ts";
 const layers = new WeakMap<Layer, AgLayer>();
 const previews = new WeakMap<PsdDocument, PixelData>();
 const patterns = new WeakMap<PsdDocument, Map<string, PatternInfo>>();
+
+const linkedFiles = new WeakMap<PsdDocument, Map<string, LinkedFile>>();
+const decodedImages = new WeakMap<PsdDocument, Map<string, Raster>>();
 
 export function linkLayer(layer: Layer, ag: AgLayer): void {
   layers.set(layer, ag);
@@ -61,4 +67,29 @@ export function patternOverlayData(layer: Layer): LayerEffectPatternOverlay | un
   const ag = layers.get(layer);
   const overlay = ag?.effects?.patternOverlay;
   return ag?.effects && !ag.effects.disabled && overlay?.enabled !== false ? overlay : undefined;
+}
+
+export function linkLinkedFiles(doc: PsdDocument, list: LinkedFile[] | undefined): void {
+  if (list) linkedFiles.set(doc, new Map(list.map((file) => [file.id, file])));
+}
+
+/** The embedded file of a smart object source, as stored in the PSD. */
+export function linkedFileData(doc: PsdDocument, sourceId: string): Uint8Array | undefined {
+  return linkedFiles.get(doc)?.get(sourceId)?.data;
+}
+
+/** PNG and JPEG decode asynchronously: the reader does it up front and keeps the result here. */
+export function linkDecodedImage(doc: PsdDocument, sourceId: string, raster: Raster): void {
+  const images = decodedImages.get(doc) ?? new Map<string, Raster>();
+  images.set(sourceId, raster);
+  decodedImages.set(doc, images);
+}
+
+export function decodedImage(doc: PsdDocument, sourceId: string): Raster | undefined {
+  return decodedImages.get(doc)?.get(sourceId);
+}
+
+/** The smart object placement: warp, transforms and content size. */
+export function placedData(layer: Layer): PlacedLayer | undefined {
+  return layers.get(layer)?.placedLayer;
 }

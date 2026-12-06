@@ -48,7 +48,7 @@ test("positive depths put the top corners on the top edge and the bottom of the 
   assert.ok(at(lattice, middle, 0).y > 50);
 });
 
-test("at distance 0 the visible band spans a third of the content around the middle", () => {
+test("at distance 0 the visible band spans two thirds of the content around the middle", () => {
   const lattice = cylinderLattice({ ...record, distance: 0 }, rect, content);
   const last = lattice.width - 1;
   assert.ok(Math.abs(at(lattice, 0, 0).u / content.width - 1 / 6) < 1e-9);

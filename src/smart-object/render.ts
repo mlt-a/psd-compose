@@ -77,7 +77,8 @@ export function unrenderable(layer: Layer): string | undefined {
 
 /**
  * Renders a smart object from its content: the content goes through the warp mesh, then through
- * a homography that sends the hull of the mesh onto the placement quad. Memoized per layer.
+ * a homography that sends the hull of the mesh onto the placement quad. A cylinder warp is drawn
+ * as its own lattice instead. Memoized per layer.
  */
 export function renderSmartObject(
   doc: PsdDocument,

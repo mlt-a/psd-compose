@@ -32,8 +32,8 @@ Reading the figures:
 ### Cylinder warp
 
 - Rule: a cylinder is drawn as one lattice of 128 by 64 steps, with a warning `approximate: cylinder warp`.
-  - Across, each column of the visible content is placed by the projection of a cylinder seen from a distance. The half of the content behind the silhouette is not drawn.
-  - Down, each column is a cubic through four projected points. It is the same cage rule as the deformed meshes above.
+  - Across, each column of the visible content is placed by the projection of a cylinder seen from a distance. The content covers the front half-turn. The part past the silhouette is not drawn: a third of the content at distance 0, about 2% at 0.9.
+  - Down, each column is a cubic Bezier whose control points are four projected points. It is the same cage rule as the deformed meshes above.
   - The surface is one piece: no adjacent patches, no patch of zero width.
   - Values that are not usable (not 7 finite numbers, or a box or a distance out of range) keep the stored pixels, with a `stored` warning.
 - Source: the 7 values are `left, bottom, right, top, top depth, bottom depth, distance`, in content space with y down. Their meaning comes from the warp notes of Patchy (MIT), and the oracle confirmed it.
@@ -42,7 +42,7 @@ Reading the figures:
   - pure projection with no cage: about 12.5 dB (29 px of vertical gap);
   - a single Bezier patch: 16.0 to 17.6 dB.
 - Residual: 1 to 2 px on every cylinder. These 8 layers and the mesh layer above are the only ones `pnpm corpus` lists below the bar.
-- Not done, on purpose: patches adjacent across the width, a patch of zero width at each edge, and content laid behind the silhouette. These are the elements of claims 1, 10 and 19 of Adobe patent US 12307626 B2 (granted 20 May 2025), which describe wrapping an image on a cylinder with "a set of adjacent warping patches" that include a zero-width patch at each side edge. The lattice has none of them. Do not close the residual by rebuilding those patches. This is a description of what calque does, not legal advice.
+- Not done, on purpose: patches adjacent across the width, a patch of zero width at each edge, and content laid behind the silhouette. These are among the elements that claims 1, 10 and 19 require together of Adobe patent US 12307626 B2 (granted 20 May 2025), which describe wrapping an image on a cylinder with "a set of adjacent warping patches" that include a zero-width patch at each side edge. The lattice determines a silhouette, but has none of these three. Do not close the residual by rebuilding those patches. This is a description of what calque does, not legal advice.
 
 ## Smart filters
 

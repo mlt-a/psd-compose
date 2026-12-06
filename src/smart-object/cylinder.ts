@@ -14,7 +14,7 @@ export interface CylinderRecord {
   distance: number;
 }
 
-/** Steps across the visible half-turn, and down each column. */
+/** Steps across the visible arc, and down each column. */
 const WIDTH_STEPS = 128;
 const HEIGHT_STEPS = 64;
 
@@ -36,9 +36,10 @@ export function cylinderRecordOf(warp: Warp | undefined): CylinderRecord | undef
 }
 
 /**
- * The cylinder as one lattice: each column is a point of the visible half-turn placed by the
- * projection of the cylinder, each row a cubic through four projected points of that column.
- * Nothing is placed behind the silhouette.
+ * The cylinder as one lattice. The content covers the front half-turn. Each column is a point
+ * of the arc in front of the silhouette, placed by the projection of the cylinder. Down, each
+ * column is a cubic Bezier whose control points are four projected points. The content past the
+ * silhouette is not drawn.
  */
 export function cylinderLattice(
   record: CylinderRecord,

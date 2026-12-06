@@ -22,7 +22,7 @@ Reading the figures:
 - Rule: a mesh with no deformation (identity grid) is sent through one homography of the whole surface, tessellated in 64 steps per patch. A deformed mesh sends its control points through the homography, then draws the Bezier patches in document space, 8 steps per patch.
 - Why: the two cases do not agree on how Photoshop places a deformed mesh. A single homography of the surface is exact for a plain perspective. For a warped mesh, the control points are the ones Photoshop moves.
 - Measure: on the 4 deformed meshes of the corpus the 8-step lattice is exact on 2 and within 0.5 px on the other 2.
-- Residual: one mesh layer, in one mock-up, stays off by 0.25 to 0.75 px and falls under the 33 dB bar (26.3 dB visible at 1/4, 21.1 raw). Over the 7 mesh layers the median is 35.6 dB. The cause was not found. It is the only layer `pnpm corpus` lists below the bar.
+- Residual: one mesh layer, in one mock-up, stays off by 0.25 to 0.75 px and falls under the 33 dB bar (26.3 dB visible at 1/4, 21.1 raw). Over the 7 mesh layers the median is 35.6 dB. The cause was not found. It is one of the two kinds of layer `pnpm corpus` lists below the bar. The other is the cylinder warp.
 
 ### Corner order and mesh semantics
 
@@ -31,7 +31,18 @@ Reading the figures:
 
 ### Cylinder warp
 
-- Not rendered. See the README: Adobe patent US 12307626 B2. The stored pixels are kept, with a warning. No measure.
+- Rule: a cylinder is drawn as one lattice of 128 by 64 steps, with a warning `approximate: cylinder warp`.
+  - Across, each column of the visible content is placed by the projection of a cylinder seen from a distance. The half of the content behind the silhouette is not drawn.
+  - Down, each column is a cubic through four projected points. It is the same cage rule as the deformed meshes above.
+  - The surface is one piece: no adjacent patches, no patch of zero width.
+  - Values that are not usable (not 7 finite numbers, or a box or a distance out of range) keep the stored pixels, with a `stored` warning.
+- Source: the 7 values are `left, bottom, right, top, top depth, bottom depth, distance`, in content space with y down. Their meaning comes from the warp notes of Patchy (MIT), and the oracle confirmed it.
+- Why a lattice with a cage: the cage is what brings the vertical error from 29 px to 1 or 2 px. The two simpler forms measured below, a pure projection and a single Bezier patch, lose 9 to 14 dB against it.
+- Measure: the cylinder row of `pnpm corpus` has 8 layers. They reach 22.9 to 25.9 dB visible at 1/4 (median 25.7 dB), all 8 below the 33 dB bar. Without the masks, at 1/4, they reach 22.9 to 26.7 dB. Raw, they reach 18.5 to 21.9 dB. Measured without masks at 1/4 on the same layers:
+  - pure projection with no cage: about 12.5 dB (29 px of vertical gap);
+  - a single Bezier patch: 16.0 to 17.6 dB.
+- Residual: 1 to 2 px on every cylinder. These 8 layers and the mesh layer above are the only ones `pnpm corpus` lists below the bar.
+- Not done, on purpose: patches adjacent across the width, a patch of zero width at each edge, and content laid behind the silhouette. These are the elements of claims 1, 10 and 19 of Adobe patent US 12307626 B2 (granted 20 May 2025), which describe wrapping an image on a cylinder with "a set of adjacent warping patches" that include a zero-width patch at each side edge. The lattice has none of them. Do not close the residual by rebuilding those patches. This is a description of what calque does, not legal advice.
 
 ## Smart filters
 

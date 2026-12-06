@@ -107,7 +107,7 @@ Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
 | Smart filters: gaussian blur, perspective warp, displace                    | Supported. Filter masks and displace tiling are ignored, with a warning |
 | Preset warps (arc, flag, wave...)                                           | Not supported: stored pixels kept, with a warning. Such a smart object cannot be replaced: the tool says why |
-| Cylinder warp                                                               | Not re-rendered, same handling. See Adobe patent US 12307626 B2        |
+| Cylinder warp                                                               | Approximated, with a warning: drawn as a projection lattice, not as Photoshop's warping patches. See [docs/fidelity.md](docs/fidelity.md#cylinder-warp) |
 | Other adjustments, layer effects, gradient and pattern fills, other smart filters | Not supported: ignored, with a warning                        |
 | Text layers                                                                 | Not supported: stored pixels used, with a warning                   |
 | CMYK, Lab, 16 and 32-bit documents                                          | Not supported: warning                                              |
@@ -134,7 +134,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `mask`         | Pixel mask feather (approximate)                                              |
 | `vector-mask`  | Even-odd fill, open paths, density and feather of vector masks                |
 | `text`         | Text layers (stored)                                                          |
-| `warp`         | Preset and cylinder warps, unusable meshes (stored), quilt slices             |
+| `warp`         | Preset warps and unusable meshes or cylinder values (stored), cylinder warps and quilt slices (approximate) |
 | `filter`       | Smart filters: unknown ones, unusable quads, a missing displacement map (stored), filter masks and displace options (approximate) |
 | `smart-object` | A smart object content that cannot be read (stored)                           |
 | `embedded`     | A warning from a PSD embedded in a smart object, with its own level           |

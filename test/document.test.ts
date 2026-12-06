@@ -772,6 +772,15 @@ test("embroider scales the thread from document pixels to content pixels by the 
   assert.deepEqual(decodedImage(doc.psd, guid(1)), embroider(red, { thread: 4, angle: 30 }));
 });
 
+test("embroider warns when a thread is under two content pixels", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 24, 24])]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.embroider("Logo", { thread: 2 });
+  assert.ok(!doc.psd.warnings.some((w) => w.message.includes("embroidery thread")));
+  doc.embroider("Logo", { thread: 0.5 });
+  assert.ok(doc.psd.warnings.some((w) => w.message.includes("approximate: embroidery thread")));
+});
+
 test("embroider keeps the shape the placement draws, and a later replacement starts again", async () => {
   const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
   await doc.replaceSmartObject("Logo", "#ff0000");

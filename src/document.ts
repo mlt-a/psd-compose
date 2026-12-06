@@ -247,6 +247,14 @@ export class Document {
       const side = (length(a, b) + length(b, c) + length(c, d) + length(d, a)) / 4;
       if (!(side > 0)) throw new Error(`Cannot embroider "${selector}": its placement has no size`);
       const pixels = ((content.width + content.height) / 2) * (thread / side);
+      if (pixels < 2) {
+        // Under two texels a thread has no profile left: the stitches turn to moiré or a flat tint.
+        const layer = affected.find((l) => l.smartObject!.sourceId === sourceId)!;
+        const detail = `${pixels.toFixed(2)} content px per thread: replace with a larger image or raise thread=`;
+        this.psd.warnings.push(
+          createWarning("source", "approximate", "embroidery thread", layer, detail),
+        );
+      }
       return [sourceId, embroider(content, { thread: pixels, angle })] as const;
     });
     for (const [sourceId, raster] of stitched) {

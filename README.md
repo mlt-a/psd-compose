@@ -175,7 +175,7 @@ A hidden covering layer stays in `layers` with `visible: false`, and its warning
 | Vector masks                                                                | Supported. Some path cases are approximated, with a warning         |
 | Solid color fills, curves, levels, vibrance, photo filter, hue/saturation, color balance | Supported. Vibrance, photo filter, hue/saturation and color balance are approximations of Photoshop's, not exact |
 | Pattern overlay                                                             | Supported. Scale and angle are approximated, with a warning         |
-| Bevel and emboss                                                            | Approximated, with a warning: not measured against Photoshop. Stroke emboss and bevels on groups are not supported. See [docs/fidelity.md](docs/fidelity.md#bevel-and-emboss) |
+| Bevel and emboss                                                            | Approximated, with a warning: not measured against Photoshop. Stroke emboss and bevels on groups, adjustment layers and fill layers without pixels (a fill recolored by `--replace`) are not drawn, with an `unsupported` warning. See [docs/fidelity.md](docs/fidelity.md#bevel-and-emboss) |
 | Smart objects: embedded PSD, PNG, JPEG, perspective transform               | Supported                                                           |
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
 | Smart filters: gaussian blur, perspective warp, displace                    | Supported. Filter masks and displace tiling are ignored, with a warning |

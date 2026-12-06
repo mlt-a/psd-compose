@@ -152,6 +152,32 @@ test("a PNG inside an embedded PSD is decoded, and the PSD's warnings reach the 
   assert.ok(doc.warnings.some((w) => w.code === "embedded" && w.message.includes("Outer")));
 });
 
+test("the warnings of an embedded PSD stay silent when every layer keeps its stored pixels", async () => {
+  const png = await sharp({
+    create: { width: 4, height: 4, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const inner = await writeFixture(
+    [
+      { ...pixelLayer("Dissolved"), blendMode: "dissolve" },
+      smartObjectLayer("Inner", { sourceId: guid(1) }),
+    ],
+    [{ ...linkedFile(guid(1), "a.png"), data: new Uint8Array(png) }],
+  );
+  const embedded = [{ ...linkedFile(guid(2), "inner.psd"), type: "psd" as const }];
+  embedded[0]!.data = await readFile(inner);
+  const path = await writeFixture(
+    [smartObjectLayer("Outer", { sourceId: guid(2), warpStyle: "wave" })],
+    embedded,
+  );
+  const doc = await readPsdFile(path);
+  assert.deepEqual(
+    doc.warnings.map(({ code, level }) => ({ code, level })),
+    [{ code: "warp", level: "stored" }],
+  );
+});
+
 test("unreadable content falls back to the stored pixels with a warning", async () => {
   const path = await writeFixture(
     [smartObjectLayer("Logo", { sourceId: guid(1) })],

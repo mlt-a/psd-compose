@@ -27,6 +27,7 @@ import {
   linkEmbeddedDocument,
   linkLayer,
   linkDisplacementMap,
+  noteDisplacementMap,
   linkLinkedFiles,
   linkPatterns,
   linkPreview,
@@ -93,26 +94,35 @@ async function loadDisplacementMaps(
       const stored = named?.type === "displace" ? named.filter.displacementFile?.path : undefined;
       const path =
         explicit ?? (stored && join(dirname(psdPath), basename(stored.replace(/\\/g, "/"))));
-      if (!path) return { layer, path, ok: false };
-      if (!decode)
-        return {
-          layer,
-          path,
-          ok: await access(path).then(
-            () => true,
-            () => false,
-          ),
-        };
+      if (!path) return { layer, path, detail: undefined };
+      const exists = await access(path).then(
+        () => true,
+        () => false,
+      );
+      if (!exists) return { layer, path, detail: `no file at ${path}` };
+      if (!decode) {
+        noteDisplacementMap(layer);
+        return { layer, path, detail: undefined };
+      }
       const map = await loadMap(path);
       if (map) linkDisplacementMap(layer, map);
-      return { layer, path, ok: !!map };
+      return { layer, path, detail: map ? undefined : `not readable: ${path}` };
     }),
   );
-  for (const { layer, path, ok } of results) {
-    if (ok) continue;
-    const { code, feature } = NO_DISPLACEMENT_MAP;
-    const detail = path && `no file at ${path}`;
-    doc.warnings.push(createWarning(code, "stored", feature, layer, detail));
+  for (const { layer, path, detail } of results) {
+    if (!path || detail) {
+      // The layer keeps its stored pixels: what was said about drawing it no longer applies.
+      doc.warnings = doc.warnings.filter(
+        (w) =>
+          !(
+            w.layerId === layer.id &&
+            w.level === "approximate" &&
+            (w.code === "filter" || w.code === "warp")
+          ),
+      );
+      const { code, feature } = NO_DISPLACEMENT_MAP;
+      doc.warnings.push(createWarning(code, "stored", feature, layer, detail));
+    }
   }
 }
 
@@ -147,14 +157,16 @@ async function decodeImageContents(
   psdPath: string,
   explicitMap: string | undefined,
 ): Promise<void> {
-  const owners = new Map<string, Layer>();
+  const sources = new Map<string, Layer[]>();
   walkLayers(doc.layers, (layer) => {
-    if (layer.smartObject && !owners.has(layer.smartObject.sourceId)) {
-      owners.set(layer.smartObject.sourceId, layer);
+    if (layer.smartObject) {
+      const id = layer.smartObject.sourceId;
+      sources.set(id, [...(sources.get(id) ?? []), layer]);
     }
   });
   const found = await Promise.all(
-    [...owners].map(async ([id, owner]): Promise<Warning[]> => {
+    [...sources].map(async ([id, layers]): Promise<Warning[]> => {
+      const owner = layers[0]!;
       const data = linkedFileData(doc, id);
       const format = data && sniffFormat(data);
       if (!data) return [];
@@ -168,6 +180,8 @@ async function decodeImageContents(
         }
         linkEmbeddedDocument(doc, id, embedded);
         await decodeImageContents(embedded, psdPath, explicitMap);
+        // Its content is not drawn when every layer keeps its stored pixels.
+        if (layers.every((layer) => renderIssues(layer).length > 0)) return [];
         return embedded.warnings.map(({ level, feature, message }) => ({
           code: "embedded",
           level,

@@ -137,6 +137,15 @@ test("a JPEG export is resized to the requested width", async () => {
   assert.equal((await sharp(bytes).metadata()).width, 32);
 });
 
+test("a replacement drops the source warnings of the previous one", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const text = `<svg xmlns="http://www.w3.org/2000/svg"><text>Hi</text></svg>`;
+  await doc.replaceSmartObject("Logo", text);
+  assert.equal(doc.report().warnings.filter((w) => w.code === "source").length, 1);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  assert.equal(doc.report().warnings.filter((w) => w.code === "source").length, 0);
+});
+
 test("a replacement is refused when stored pixels are drawn", async () => {
   const path = await writeFixture([
     solidLayer("Background", WHITE),

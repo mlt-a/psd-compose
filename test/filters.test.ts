@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { Filter, Layer as AgLayer } from "ag-psd";
+import sharp from "sharp";
 import { gaussianBlur } from "../src/raster/blur.ts";
 import { renderDocument } from "../src/composite/compose.ts";
 import { readPsdFile } from "../src/psd/read.ts";
@@ -273,6 +276,62 @@ test("a displace filter without its map keeps the stored pixels of the layer", a
   // The 16 px layer of the fixture is drawn as stored (10, 20, 30), not recomputed.
   assert.deepEqual(at(5, 5), [10, 20, 30, 255]);
   assert.ok(!doc.warnings.some((w) => w.code === "smart-object"));
+});
+
+const MAP_FILTER = {
+  horizontalScale: 10,
+  verticalScale: 10,
+  displacementMap: "stretch to fit",
+  undefinedAreas: "repeat edge pixels",
+  displacementFile: { signature: "8BIM", path: "C:\\nowhere\\map.png" },
+};
+
+async function displaceFixture(extra: Partial<AgLayer> = {}): Promise<string> {
+  const layer = smartObjectLayer("Logo", { sourceId: "00000000-0000-4000-8000-000000000001" });
+  layer.placedLayer!.filter = {
+    enabled: true,
+    validAtPosition: true,
+    maskEnabled: true,
+    maskLinked: true,
+    maskExtendWithWhite: false,
+    list: [filterOf("displace", MAP_FILTER)],
+  };
+  Object.assign(layer, extra);
+  return writeFixture([layer]);
+}
+
+test("a displace filter without its map says nothing else about the filter", async () => {
+  const mask = { filterMask: { colorSpace: { r: 0, g: 0, b: 0 }, opacity: 1 } };
+  const doc = await readPsdFile(await displaceFixture(mask));
+  assert.deepEqual(
+    doc.warnings.map(({ code, level }) => ({ code, level })),
+    [{ code: "filter", level: "stored" }],
+  );
+});
+
+test("inspection finds the displacement map next to the PSD without decoding it", async () => {
+  const path = await displaceFixture();
+  const absent = await readPsdFile(path, { pixels: false });
+  assert.equal(unrenderable(absent.layers[0]!), "the displacement map is not available");
+  assert.match(absent.warnings[0]!.message, /no file at .*map\.png/);
+
+  const png = await sharp({
+    create: { width: 2, height: 2, channels: 3, background: { r: 128, g: 128, b: 128 } },
+  })
+    .png()
+    .toBuffer();
+  await writeFile(join(dirname(path), "map.png"), png);
+  const present = await readPsdFile(path, { pixels: false });
+  assert.equal(unrenderable(present.layers[0]!), undefined);
+  assert.deepEqual(present.warnings, []);
+});
+
+test("a displacement map that is present but unreadable is reported as such", async () => {
+  const path = await displaceFixture();
+  await writeFile(join(dirname(path), "map.png"), "not an image");
+  const doc = await readPsdFile(path);
+  assert.equal(unrenderable(doc.layers[0]!), "the displacement map is not available");
+  assert.match(doc.warnings[0]!.message, /not readable: .*map\.png/);
 });
 
 function unit(value: number) {

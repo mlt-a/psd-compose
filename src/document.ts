@@ -77,7 +77,7 @@ export class Document {
         !(
           w.layerId !== undefined &&
           ids.has(w.layerId) &&
-          (w.code === "smart-object" || w.code === "embedded")
+          (w.code === "smart-object" || w.code === "embedded" || w.code === "source")
         ),
     );
     for (const { level, feature, detail } of warnings) {

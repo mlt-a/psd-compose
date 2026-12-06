@@ -119,7 +119,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | Level         | Meaning                                                                                                   |
 | ------------- | --------------------------------------------------------------------------------------------------------- |
 | `unsupported` | Ignored: the render is wrong where it shows.                                                              |
-| `stored`      | Drawn from the pixels Photoshop stored: right as it stands, but such a smart object cannot be replaced.  |
+| `stored`      | Drawn from the pixels Photoshop stored: right as it stands.                                                      |
 | `approximate` | Drawn, close to Photoshop but not the same.                                                               |
 | `notice`      | Not about rendering, for example a covering layer.                                                        |
 

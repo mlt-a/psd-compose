@@ -21,6 +21,8 @@ const linkedFiles = new WeakMap<PsdDocument, Map<string, LinkedFile>>();
 const decodedImages = new WeakMap<PsdDocument, Map<string, Raster>>();
 const embeddedDocuments = new WeakMap<PsdDocument, Map<string, PsdDocument>>();
 const displacementMaps = new WeakMap<Layer, Raster>();
+/** Layers whose displacement map was found: inspection checks the file without decoding it. */
+const foundMaps = new WeakSet<Layer>();
 
 export function linkLayer(layer: Layer, ag: AgLayer): void {
   layers.set(layer, ag);
@@ -110,8 +112,17 @@ export function placedData(layer: Layer): PlacedLayer | undefined {
 /** The map a layer's displace filter reads: not embedded in the PSD, so the reader loads it. */
 export function linkDisplacementMap(layer: Layer, map: Raster): void {
   displacementMaps.set(layer, map);
+  foundMaps.add(layer);
 }
 
 export function displacementMap(layer: Layer): Raster | undefined {
   return displacementMaps.get(layer);
+}
+
+export function noteDisplacementMap(layer: Layer): void {
+  foundMaps.add(layer);
+}
+
+export function hasDisplacementMap(layer: Layer): boolean {
+  return foundMaps.has(layer);
 }

@@ -1,6 +1,6 @@
 import type { Filter } from "ag-psd";
 import type { Bounds, Layer } from "../psd/model.ts";
-import { displacementMap, placedData } from "../psd/pixels.ts";
+import { displacementMap, hasDisplacementMap, placedData } from "../psd/pixels.ts";
 import { gaussianBlur } from "../raster/blur.ts";
 import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
@@ -66,7 +66,7 @@ export const NO_DISPLACEMENT_MAP: RenderIssue = {
 
 export function missingDisplacementMap(layer: Layer): RenderIssue | undefined {
   const displaces = enabledFilters(layer).some((filter) => filter.type === "displace");
-  return displaces && !displacementMap(layer) ? NO_DISPLACEMENT_MAP : undefined;
+  return displaces && !hasDisplacementMap(layer) ? NO_DISPLACEMENT_MAP : undefined;
 }
 
 /** How far a displacement can move a pixel: a map value of 0 or 255 moves it by 128 * scale / 100. */

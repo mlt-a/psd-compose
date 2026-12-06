@@ -72,8 +72,7 @@ export interface Layer {
 
 /**
  * - `unsupported`: ignored, so the render is wrong where it shows.
- * - `stored`: drawn from the pixels Photoshop stored. Right as it stands, but a smart object in
- *   that case cannot be replaced.
+ * - `stored`: drawn from the pixels Photoshop stored. Right as it stands.
  * - `approximate`: drawn, close to Photoshop but not the same.
  * - `notice`: not about rendering, for example a layer that hides the rest.
  */

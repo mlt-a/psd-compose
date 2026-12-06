@@ -2,7 +2,7 @@ import { renderDocument } from "./composite/compose.ts";
 import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
-import type { Layer, PsdDocument } from "./psd/model.ts";
+import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -18,6 +18,32 @@ import type { DocumentReport, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
 import { invalidateContent } from "./smart-object/content.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
+
+/** Texels per document pixel of an SVG placed larger than its content. */
+const SVG_OVERSAMPLE = 2;
+/** Largest side of a drawn SVG: its pyramid holds float RGBA. */
+const MAX_SVG_SIDE = 4096;
+
+/**
+ * How many times the content size an SVG is drawn, for its largest placement. Only an enlarged
+ * content gains: a reduced one is read from the mip pyramid, which a finer drawing does not
+ * sharpen. A whole number keeps the aspect of the content exactly.
+ */
+function svgScale(placed: Layer[], contentWidth: number, contentHeight: number): number {
+  const width = Math.round(contentWidth);
+  const height = Math.round(contentHeight);
+  const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
+  let ratio = 0;
+  for (const l of placed) {
+    const [a, b, c, d] = l.smartObject!.quad;
+    const across = Math.max(length(a, b), length(d, c)) / width;
+    const down = Math.max(length(a, d), length(b, c)) / height;
+    ratio = Math.max(ratio, across, down);
+  }
+  if (ratio <= 1) return 1;
+  const cap = Math.floor(MAX_SVG_SIDE / Math.max(width, height));
+  return Math.max(1, Math.min(Math.ceil(SVG_OVERSAMPLE * ratio), cap));
+}
 
 export interface OpenOptions {
   /** File read by displace filters, when the PSD does not carry it. */
@@ -62,7 +88,8 @@ export class Document {
    * Replaces the content of the smart objects a selector designates (see `resolveSelector`: a
    * bare name shared by several smart objects designates the visible ones). The source is drawn
    * at the size of the content, so that the placement (perspective, mesh) applies to it as to the
-   * original. Layers that share a source change together: the result lists them all.
+   * original; an SVG at a whole multiple of it, see `svgScale`. Layers that share a source change
+   * together: the result lists them all.
    */
   async replaceSmartObject(
     selector: string,
@@ -97,8 +124,10 @@ export class Document {
     const bySize = new Map<string, Promise<Raster>>();
     const drawn = await Promise.all(
       [...contents].map(async ([sourceId, { contentWidth, contentHeight }]) => {
-        const width = Math.round(contentWidth);
-        const height = Math.round(contentHeight);
+        const placed = affected.filter((l) => l.smartObject!.sourceId === sourceId);
+        const scale = loaded.svg ? svgScale(placed, contentWidth, contentHeight) : 1;
+        const width = Math.round(contentWidth) * scale;
+        const height = Math.round(contentHeight) * scale;
         const size = `${width}x${height}`;
         if (!bySize.has(size)) bySize.set(size, rasterizeSource(loaded, width, height, fit));
         return [sourceId, await bySize.get(size)!] as const;

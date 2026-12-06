@@ -62,7 +62,7 @@ psd-compose -i mockup.psd -o out.png \
   --replace "Design=logo.svg" --fit contain --width 2000
 ```
 
-- `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
+- `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original. An SVG placed larger than its content is drawn at a whole multiple of that size, two pixels or more per document pixel of its placement (4096 px per side at most).
 - `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
 - `--hide <layer>`: repeatable. Hides any layer, group or not.
 - `--hide-covers`: hides the opaque instruction layers on top. See below.

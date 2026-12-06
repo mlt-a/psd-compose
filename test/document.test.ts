@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
 import { SelectorError } from "../src/psd/selector.ts";
+import { decodedImage } from "../src/psd/pixels.ts";
 import { fillLayer, guid, pixel, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const WHITE: [number, number, number, number] = [255, 255, 255, 255];
@@ -230,6 +231,47 @@ test("hideCovers leaves a covering smart object or fill layer for the replacemen
   const fill = await openOver([fillLayer("Paper", [200, 100, 50])]);
   assert.deepEqual(fill.hideCovers(), []);
   assert.ok(fill.report().layers[0]?.visible);
+});
+
+/** A smart object whose content is `width` x `height`, placed on the rectangle `rect`. */
+function sized(rect: [number, number, number, number], width: number, height: number): Layer {
+  const layer = placed("Logo", guid(1), rect);
+  return { ...layer, placedLayer: { ...layer.placedLayer!, width, height } };
+}
+
+const drawnSize = (doc: Document) => {
+  const raster = decodedImage(doc.psd, guid(1))!;
+  return [raster.width, raster.height];
+};
+
+test("an SVG placed larger than its content is drawn finer, in the content aspect", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#0000ff"/></svg>`;
+  // 30x20 content on a 60x40 placement: 2 texels per pixel is 4 times the content.
+  const doc = await openOver([sized([4, 4, 64, 44], 30, 20)]);
+  await doc.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(doc), [120, 80]);
+  // A reduced content is read from its mip pyramid: drawing it finer would not sharpen it.
+  const small = await openOver([sized([4, 4, 54, 61], 106, 119)]);
+  await small.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(small), [106, 119]);
+});
+
+test("a PNG is drawn at the size of its content, however large its placement", async () => {
+  const png = await sharp({
+    create: { width: 300, height: 200, channels: 4, background: { r: 0, g: 0, b: 255, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const doc = await openOver([sized([4, 4, 64, 44], 30, 20)]);
+  await doc.replaceSmartObject("Logo", new Uint8Array(png));
+  assert.deepEqual(drawnSize(doc), [30, 20]);
+});
+
+test("a drawn SVG stops at 4096 pixels per side", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>`;
+  const doc = await openOver([placed("Logo", guid(1), [0, 0, 2400, 2400])]);
+  await doc.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(doc), [4080, 4080]);
 });
 
 test("fit cover fills the content and crops, stretch distorts", async () => {

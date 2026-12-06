@@ -79,6 +79,99 @@ export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): 
   return raster;
 }
 
+/**
+ * Where `layer` shows, strip by strip: its own alpha (stored or rendered), its masks, its fill
+ * opacity, and the alpha of its clipping base when it is clipped. Not its opacity or blend mode.
+ * `coverage` holds `width * rows` values in 0..1, row after row from `y0`. Nothing is reported
+ * for a layer that is hidden (itself, a parent or its base), a group or an adjustment.
+ */
+export function layerCoverage(
+  doc: PsdDocument,
+  layer: Layer,
+  onBand: (coverage: Float32Array, y0: number, rows: number) => void,
+  options: ComposeOptions = {},
+): void {
+  const placement = locate(doc.layers, layer, true);
+  if (!placement?.visible || layer.children || adjustmentOf(layer)) return;
+  const { siblings } = placement;
+  const base = layer.clipping
+    ? siblings.slice(siblings.indexOf(layer) + 1).find((l) => !l.clipping)
+    : undefined;
+  if (layer.clipping && !base?.visible) return;
+  const ctx: Context = {
+    doc,
+    storedPixels: !!options.storedPixels,
+    width: doc.width,
+    masks: new Map(),
+    free: [],
+  };
+  const source = layerSource(ctx, layer);
+  if (!source) return;
+  const mask = maskOf(ctx, layer);
+  const row = new Float32Array(doc.width * 4);
+  for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
+    const rows = Math.min(BAND_ROWS, doc.height - y0);
+    const shape = base && acquire(ctx, y0, rows);
+    if (shape) drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
+    const coverage = new Float32Array(doc.width * rows);
+    for (let r = 0; r < rows; r++) {
+      const span = source(y0 + r, row);
+      if (!span) continue;
+      const [xa, xb] = span;
+      for (const plane of mask) applyMask(plane, y0 + r, row, xa, xb);
+      for (let x = xa; x < xb; x++) {
+        coverage[r * doc.width + x] =
+          row[x * 4 + 3]! * (shape?.data[(r * doc.width + x) * 4 + 3] ?? 1);
+      }
+    }
+    if (shape) release(ctx, shape);
+    onBand(coverage, y0, rows);
+  }
+}
+
+/** The sibling list that holds `target`, and whether it and all its parents are visible. */
+function locate(
+  layers: Layer[],
+  target: Layer,
+  visible: boolean,
+): { siblings: Layer[]; visible: boolean } | undefined {
+  if (layers.includes(target)) return { siblings: layers, visible: visible && target.visible };
+  for (const layer of layers) {
+    const found = layer.children && locate(layer.children, target, visible && layer.visible);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Mean color (floats 0..255) of the final render `raster` weighted by the coverage of `layer`,
+ * see `layerCoverage`. `undefined` when the layer shows nowhere.
+ */
+export function composedAverage(
+  doc: PsdDocument,
+  raster: Raster,
+  layer: Layer,
+  options: ComposeOptions = {},
+): [number, number, number] | undefined {
+  const sum = [0, 0, 0];
+  let weight = 0;
+  layerCoverage(
+    doc,
+    layer,
+    (coverage, y0) => {
+      for (let i = 0; i < coverage.length; i++) {
+        const w = coverage[i]!;
+        if (w === 0) continue;
+        const p = (y0 * doc.width + i) * 4;
+        for (let c = 0; c < 3; c++) sum[c] = sum[c]! + raster.data[p + c]! * w;
+        weight += w;
+      }
+    },
+    options,
+  );
+  return weight === 0 ? undefined : [sum[0]! / weight, sum[1]! / weight, sum[2]! / weight];
+}
+
 /** A file without layers is only its flattened image. */
 function paintPreview(canvas: Band, preview: PixelData | undefined): void {
   if (!preview) return;

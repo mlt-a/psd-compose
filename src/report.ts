@@ -1,7 +1,9 @@
 import type { Bounds, Layer, LayerKind, PsdDocument, Quad, Warning } from "./psd/model.ts";
+import { composedAverage } from "./composite/compose.ts";
 import { coverWarning } from "./psd/cover.ts";
 import { walkLayers } from "./psd/selector.ts";
 import type { Raster } from "./raster/buffer.ts";
+import { sourceSize } from "./smart-object/content.ts";
 import { unrenderable } from "./smart-object/render.ts";
 import { DOCUMENT_PSNR_MIN, IDENTICAL_DB, LAYER_PSNR_MIN } from "./verify.ts";
 import type { DocumentVerification, LayerVerification } from "./verify.ts";
@@ -34,6 +36,15 @@ export interface SmartObjectSummary {
   sharedWith: number[];
   /** Mean color of the render under the quad, `#rrggbb`. Absent when nothing is drawn there. */
   averageColor?: string;
+  /**
+   * Mean color of the render weighted by where this layer shows (its alpha, masks, fill opacity
+   * and clipping base, not its opacity or blend mode), `#rrggbb`. Absent when it shows nowhere.
+   */
+  composedAverageColor?: string;
+  /** Size in pixels of the raster the layer draws: the content, or its rasterized replacement. */
+  sourceSize?: { width: number; height: number };
+  /** `sourceSize.width / contentWidth`: above 1 when an SVG replacement is drawn finer. */
+  renderScale?: number;
 }
 
 export interface Replacement {
@@ -49,7 +60,7 @@ export interface DocumentReport {
   /** The layer tree, top to bottom. */
   layers: LayerNode[];
   smartObjects: SmartObjectSummary[];
-  fills: { id: number; name: string; color: string }[];
+  fills: { id: number; name: string; color: string; composedAverageColor?: string }[];
   replacements: Replacement[];
   warnings: Warning[];
 }
@@ -72,6 +83,8 @@ export function buildReport(
     const smart = layer.smartObject;
     if (smart) {
       const color = render && averageColor(render, smart.quad);
+      const composed = render && composedHex(doc, render, layer, storedPixels);
+      const size = sourceSize(doc, smart.sourceId);
       const reason = storedPixels
         ? "the document is drawn from stored pixels"
         : replaceBlock(layer, byId);
@@ -88,9 +101,22 @@ export function buildReport(
         ...(reason && { reason }),
         sharedWith: smart.sharedWith,
         ...(color && { averageColor: color }),
+        ...(composed && { composedAverageColor: composed }),
+        ...(size && {
+          sourceSize: size,
+          renderScale: round(size.width / smart.contentWidth),
+        }),
       });
     }
-    if (layer.fill?.color) fills.push({ id: layer.id, name: layer.name, color: layer.fill.color });
+    if (layer.fill?.color) {
+      const composed = render && composedHex(doc, render, layer, storedPixels);
+      fills.push({
+        id: layer.id,
+        name: layer.name,
+        color: layer.fill.color,
+        ...(composed && { composedAverageColor: composed }),
+      });
+    }
   });
   const cover = coverWarning(doc);
   return {
@@ -147,13 +173,21 @@ function averageColor(render: Raster, quad: Quad): string | undefined {
     }
   }
   if (weight === 0) return undefined;
-  return `#${sum
-    .map((v) =>
-      Math.round(v / weight)
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
+  return hex([sum[0]! / weight, sum[1]! / weight, sum[2]! / weight]);
+}
+
+function composedHex(
+  doc: PsdDocument,
+  render: Raster,
+  layer: Layer,
+  storedPixels: boolean,
+): string | undefined {
+  const mean = composedAverage(doc, render, layer, { storedPixels });
+  return mean && hex(mean);
+}
+
+function hex(color: number[]): string {
+  return `#${color.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** Whether a point is inside a convex quad, whichever way its corners turn. */

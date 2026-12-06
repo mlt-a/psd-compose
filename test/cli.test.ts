@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,7 +47,13 @@ test("with -o, the image is written and the report carries file", async () => {
   const { status, stdout } = run("-i", await fixture(), "-o", out, "--json");
   assert.equal(status, 0);
   assert.ok(existsSync(out));
-  assert.deepEqual(JSON.parse(stdout).file, { path: out, format: "png", width: 64, height: 64 });
+  assert.deepEqual(JSON.parse(stdout).file, {
+    path: out,
+    format: "png",
+    width: 64,
+    height: 64,
+    outputBytes: statSync(out).size,
+  });
 });
 
 test("with -o and no --json, one line names the file and its size", async () => {
@@ -318,4 +324,17 @@ test("--strict applies to describing and --verify", async () => {
   assert.equal(described.status, 1);
   assert.equal(run("-i", psd, "--verify", "--strict").status, 1);
   assert.equal(run("-i", psd).status, 0);
+});
+
+test("a replacement that reaches a hidden layer says so, and a visible one stays silent", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
+    smartObjectLayer("Other", { sourceId: guid(2), x: 20 }),
+  ]);
+  const hidden = run("-i", psd, "-o", await outPath(), "--replace", "Logo=#00ff00");
+  assert.equal(hidden.status, 0);
+  assert.match(hidden.stdout, /^wrote .* \(64x64\)\nreplaced "Logo": 1 layer \(1 hidden\)\n/);
+  const visible = run("-i", psd, "-o", await outPath(), "--replace", "Other=#00ff00");
+  assert.doesNotMatch(visible.stdout, /replaced/);
 });

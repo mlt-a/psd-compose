@@ -2,9 +2,11 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
-import type { Warning } from "./psd/model.ts";
+import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
+import { walkLayers } from "./psd/selector.ts";
 import { formatInspect, formatVerify } from "./report.ts";
+import type { Replacement } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: psd-compose -i <psd> [options]
@@ -77,6 +79,20 @@ function failsStrict(strict: boolean | undefined, warnings: Warning[]): number {
 
 function warningLines(warnings: Warning[]): string[] {
   return warnings.length > 0 ? ["Warnings:", ...warnings.map((w) => `  ${w.message}`)] : [];
+}
+
+/** A replacement that reaches a hidden layer changes nothing on screen: say so. */
+function hiddenNotes(psd: PsdDocument, replacements: Replacement[]): string[] {
+  const hidden = new Set<number>();
+  walkLayers(psd.layers, (layer) => {
+    if (!layer.visible) hidden.add(layer.id);
+  });
+  return replacements.flatMap(({ selector, affectedLayers }) => {
+    const count = affectedLayers.filter((l) => hidden.has(l.id)).length;
+    if (count === 0) return [];
+    const n = affectedLayers.length;
+    return [`replaced "${selector}": ${n} layer${n === 1 ? "" : "s"} (${count} hidden)`];
+  });
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -190,7 +206,11 @@ async function main(argv: string[]): Promise<number> {
   process.stdout.write(
     values.json
       ? json({ file: written, ...report })
-      : `${[`wrote ${written.path} (${written.width}x${written.height})`, ...warningLines(report.warnings)].join("\n")}\n`,
+      : `${[
+          `wrote ${written.path} (${written.width}x${written.height})`,
+          ...hiddenNotes(doc.psd, report.replacements),
+          ...warningLines(report.warnings),
+        ].join("\n")}\n`,
   );
   return failsStrict(values.strict, report.warnings);
 }

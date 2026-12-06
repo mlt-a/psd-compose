@@ -54,7 +54,7 @@ A name shared by several layers is an error that lists them, with one exception.
 
 ### Render: `psd-compose -i <psd> -o <file> [options]`
 
-Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92 unless `--quality` says otherwise, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
+Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92 unless `--quality` says otherwise, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)`, a line such as `replaced "Design": 2 layers (1 hidden)` for each replacement that reaches a hidden layer, and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
 psd-compose -i mockup.psd -o out.png \
@@ -130,10 +130,19 @@ The wrapper already has the right ratio: use the default `--fit` or `--fit stret
 | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `document`     | `width`, `height`                                                                                    |
 | `layers`       | The layer tree, top to bottom: `id`, `name`, `type`, `visible`, `bbox`, `children`                   |
-| `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
-| `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor)                       |
+| `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `sourceSize`, `renderScale`, `averageColor` and `composedAverageColor` (when rendered) |
+| `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor), `composedAverageColor` (when rendered) |
 | `replacements` | The replacements and recolors made so far, with the layers they changed                              |
 | `warnings`     | See [Warnings](#warnings)                                                                            |
+
+Smart object and fill fields:
+
+- `averageColor`: `#rrggbb`, the mean of the final render inside the quad, weighted by the render alpha. Absent when nothing is drawn there.
+- `composedAverageColor`: `#rrggbb`, the mean of the final render weighted, per pixel, by where the layer shows: its alpha, its masks (pixel and vector, density and feather applied), its fill opacity, and the alpha of its clipping base when it is clipped. Layer opacity and blend mode are not part of the weight. Absent when the layer is hidden or shows nowhere.
+- `sourceSize`: `{ width, height }`, the size in pixels of the raster the layer draws. After a replacement, the rasterized source (an SVG is drawn at a whole multiple of the content size when placed larger). Absent when the content is not decoded (describing without `-o`).
+- `renderScale`: `sourceSize.width / contentWidth`. Above 1, the replacement is drawn finer than the content.
+
+`file` (render only) holds `path`, `format`, `width`, `height` and `outputBytes`, the size of the written file.
 
 A hidden covering layer stays in `layers` with `visible: false`, and its warning is gone.
 

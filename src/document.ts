@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { renderDocument } from "./composite/compose.ts";
 import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
@@ -244,7 +245,7 @@ export class Document {
     await writeImage(path, this.render(), { format, width, quality });
     const outWidth = width ?? this.psd.width;
     const height = Math.round((this.psd.height * outWidth) / this.psd.width);
-    return { path, format, width: outWidth, height };
+    return { path, format, width: outWidth, height, outputBytes: (await stat(path)).size };
   }
 
   report(): DocumentReport {
@@ -266,6 +267,7 @@ export interface ExportedFile {
   format: "png" | "jpeg";
   width: number;
   height: number;
+  outputBytes: number;
 }
 
 /**

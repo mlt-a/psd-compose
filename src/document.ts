@@ -1,7 +1,8 @@
 import { stat } from "node:fs/promises";
 import { composedAverage, coverageRows, renderDocument } from "./composite/compose.ts";
-import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
-import type { Fit } from "./image-io.ts";
+import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from "./image-io.ts";
+import type { Fit, LoadedSource } from "./image-io.ts";
+import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
 import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
@@ -48,6 +49,11 @@ function svgScale(placed: Layer[], contentWidth: number, contentHeight: number):
   return Math.max(1, Math.min(Math.ceil(SVG_OVERSAMPLE * ratio), cap));
 }
 
+export interface ReplaceOptions {
+  fit?: Fit;
+  placement?: Placement;
+}
+
 export interface OpenOptions {
   /** File read by displace filters, when the PSD does not carry it. */
   displacementMap?: string;
@@ -74,17 +80,23 @@ export class Document {
 
   /**
    * Replaces what a selector designates (see `resolveReplaceTarget`): the content of smart
-   * objects, or the color of a fill layer.
+   * objects, or the color of a fill layer. With a `placement`, the source (an image, not a
+   * color) is drawn in a wrapper SVG at the content size of each target, and `fit` has no effect.
    */
   async replace(
     selector: string,
     source: string | Uint8Array,
-    options: { fit?: Fit } = {},
+    options: ReplaceOptions = {},
   ): Promise<Replacement> {
     const targets = resolveReplaceTarget(this.psd, selector);
-    return targets[0]!.kind === "fill"
-      ? this.#recolor(selector, targets[0]!, source)
-      : this.#replaceContent(selector, targets, source, options);
+    if (targets[0]!.kind !== "fill")
+      return this.#replaceContent(selector, targets, source, options);
+    if (options.placement) {
+      throw new Error(
+        `Cannot place a logo on fill layer "${targets[0]!.name}": it takes a #rrggbb color`,
+      );
+    }
+    return this.#recolor(selector, targets[0]!, source);
   }
 
   /**
@@ -97,7 +109,7 @@ export class Document {
   async replaceSmartObject(
     selector: string,
     source: string | Uint8Array,
-    options: { fit?: Fit } = {},
+    options: ReplaceOptions = {},
   ): Promise<Replacement> {
     return this.#replaceContent(selector, resolveSelector(this.psd, selector), source, options);
   }
@@ -106,7 +118,7 @@ export class Document {
     selector: string,
     targets: Layer[],
     source: string | Uint8Array,
-    { fit = "contain" }: { fit?: Fit },
+    { fit = "contain", placement }: ReplaceOptions,
   ): Promise<Replacement> {
     // The stored pixels are the old content: a replacement would change nothing on screen.
     if (this.#storedPixels) {
@@ -122,17 +134,24 @@ export class Document {
       const why = unrenderable(l) ?? (unsized ? "its size is unknown" : undefined);
       if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
     }
-    const loaded = await loadSource(source);
+    // A placement is a wrapper SVG per content size: read the logo once.
+    const logo = placement && (await loadLogo(source));
+    const loaded = logo ? undefined : await loadSource(source);
+    const sources: LoadedSource[] = loaded ? [loaded] : [];
     // Draw every size before linking any: a failure must not leave the document half replaced.
     const bySize = new Map<string, Promise<Raster>>();
     const drawn = await Promise.all(
       [...contents].map(async ([sourceId, { contentWidth, contentHeight }]) => {
         const placed = affected.filter((l) => l.smartObject!.sourceId === sourceId);
-        const scale = loaded.svg ? svgScale(placed, contentWidth, contentHeight) : 1;
+        const content = logo
+          ? loadPlaced(logo, placement!, Math.round(contentWidth), Math.round(contentHeight))
+          : loaded!;
+        if (logo) sources.push(content);
+        const scale = content.svg ? svgScale(placed, contentWidth, contentHeight) : 1;
         const width = Math.round(contentWidth) * scale;
         const height = Math.round(contentHeight) * scale;
         const size = `${width}x${height}`;
-        if (!bySize.has(size)) bySize.set(size, rasterizeSource(loaded, width, height, fit));
+        if (!bySize.has(size)) bySize.set(size, rasterizeSource(content, width, height, fit));
         return [sourceId, await bySize.get(size)!] as const;
       }),
     );
@@ -151,7 +170,9 @@ export class Document {
           (w.code === "smart-object" || w.code === "embedded" || w.code === "source")
         ),
     );
-    for (const { level, feature, detail } of loaded.warnings) {
+    // Several content sizes read the same logo: one warning each.
+    const warnings = new Map(sources.flatMap((s) => s.warnings).map((w) => [JSON.stringify(w), w]));
+    for (const { level, feature, detail } of warnings.values()) {
       this.psd.warnings.push(createWarning("source", level, feature, targets[0]!, detail));
     }
     this.#raster = undefined;

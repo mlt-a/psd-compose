@@ -103,7 +103,23 @@ Read the JSON on stdout, then open the PNG. The cycle:
 
 ### Compose the artwork
 
-To set the position, a background color or several logos on one face, draw a wrapper SVG instead of composing a raster with another tool.
+To put one logo at a position and size, add a placement to the `--replace` value:
+
+```sh
+psd-compose -i tshirt.psd -o out.png \
+  --replace "Design=logo.svg@0.64,0.27,w=0.12" \
+  --replace "Tag=mono.svg@0.5,0.5,w=0.6,bg=#fbf5ea"
+```
+
+- `@x,y`: the center of the logo, relative to the content (0 to 1; a value outside puts the center outside).
+- `w=`: the width of the logo, relative to the content width (greater than 0). Required. The height follows the ratio of the logo.
+- `bg=#rrggbb`: optional, a background over the whole content. `w=` and `bg=` come in any order.
+- The logo is an SVG, PNG or JPEG file. It is placed at the content size of each target, so layers that share a selector can have different sizes.
+- The suffix is the text after the last `@`. When it is not a placement (no number and comma first), the whole value is a path: `me@home/logo.svg` works. A suffix that starts with a number and a comma but is not valid is an error.
+- A color with a placement is an error, and so is `--fit` (the content has its own ratio).
+- The API takes the same thing as `replace(selector, file, { placement: { x, y, width, background } })`. `parsePlacedSource` in `src/placement.ts` reads the suffix.
+
+For several logos on one face, or any other drawing, write a wrapper SVG instead of composing a raster with another tool.
 
 - Size it `contentWidth` x `contentHeight` (from the report).
 - Add a `<rect>` for the background.

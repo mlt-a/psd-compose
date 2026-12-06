@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
+import { parsePlacedSource } from "../src/placement.ts";
 import { SelectorError } from "../src/psd/selector.ts";
 import { decodedImage } from "../src/psd/pixels.ts";
 import {
@@ -542,4 +543,84 @@ test("matchColor on a layer that shows nowhere warns and returns nothing", async
     /shows nowhere/,
   );
   await assert.rejects(doc.matchColor("Tint", "808080"), /looks like a color: write "#808080"/);
+});
+
+const RED_RECT = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000"/></svg>`;
+
+async function writeLogo(name: string, text: string | Buffer): Promise<string> {
+  const path = join(await mkdtemp(join(tmpdir(), "psd-compose-")), name);
+  await writeFile(path, text);
+  return path;
+}
+
+test("a placement draws the logo at its center and width, height from its ratio", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  // Content 40x40 at document (4, 4): the logo is 20x10 at content x 0..20, y 25..35.
+  await doc.replaceSmartObject("Logo", await writeLogo("logo.svg", RED_RECT), {
+    placement: { x: 0.25, y: 0.75, width: 0.5 },
+  });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 5, 30), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 22, 37), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 5, 27), WHITE);
+  assert.deepEqual(pixel(raster, 5, 39), WHITE);
+  assert.deepEqual(pixel(raster, 26, 33), WHITE);
+});
+
+test("a placement reads the size of a PNG, and bg fills the whole content under the logo", async () => {
+  const png = await sharp({ create: { width: 8, height: 4, channels: 3, background: "#00ff00" } })
+    .png()
+    .toBuffer();
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", await writeLogo("mark.png", png), {
+    placement: { x: 0.5, y: 0.5, width: 0.5, background: "#0000ff" },
+  });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 24, 24), [0, 255, 0, 255]);
+  assert.deepEqual(pixel(raster, 24, 17), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(raster, 5, 5), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(raster, 42, 42), [0, 0, 255, 255]);
+});
+
+test("a placement with a color, on a fill layer or out of range is an error", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const placement = { x: 0.5, y: 0.5, width: 0.5 };
+  await assert.rejects(
+    doc.replaceSmartObject("Logo", "#ff0000", { placement }),
+    /needs an SVG, PNG or JPEG image, not a color/,
+  );
+  const logo = await writeLogo("logo.svg", RED_RECT);
+  await assert.rejects(
+    doc.replaceSmartObject("Logo", logo, { placement: { ...placement, width: 0 } }),
+    /Invalid placement/,
+  );
+  const fill = await openOver([fillLayer("Tint", [16, 32, 48])]);
+  await assert.rejects(
+    fill.replace("Tint", "#ff0000", { placement }),
+    /Cannot place a logo on fill layer "Tint"/,
+  );
+});
+
+test("a placement suffix is read after the last @ only when it is complete", () => {
+  assert.deepEqual(parsePlacedSource("logo.svg@0.64,0.27,w=0.12"), {
+    source: "logo.svg",
+    placement: { x: 0.64, y: 0.27, width: 0.12 },
+  });
+  assert.deepEqual(parsePlacedSource("a@b/m.svg@-0.1, .5,bg=#FBF5EA,w=1"), {
+    source: "a@b/m.svg",
+    placement: { x: -0.1, y: 0.5, width: 1, background: "#fbf5ea" },
+  });
+  for (const path of ["me@home/logo.svg", "logo@2x.png", "<svg>@x</svg>", "logo.svg@"]) {
+    assert.deepEqual(parsePlacedSource(path), { source: path });
+  }
+  for (const bad of [
+    "logo.svg@0.5,0.5",
+    "logo.svg@0.5,w=0.1",
+    "logo.svg@0.5,0.5,w=0",
+    "logo.svg@0.5,0.5,w=0.1,w=0.2",
+    "logo.svg@0.5,0.5,w=0.1,bg=red",
+    "logo.svg@0.5,0.5,width=0.1",
+  ]) {
+    assert.throws(() => parsePlacedSource(bad), /Expected "<source>@<x>,<y>,w=<width>/, bad);
+  }
 });

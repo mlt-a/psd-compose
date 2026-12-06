@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
+import { parsePlacedSource } from "./placement.ts";
 import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { walkLayers } from "./psd/selector.ts";
@@ -41,6 +42,10 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
 smart object content (see "content" when describing). A fill layer only takes a #rrggbb color.
+
+A file can be placed in the content: "<layer>=<file>@<x>,<y>,w=<width>[,bg=#rrggbb]". x and y
+are the center of the logo and w its width, all relative to the content (0 to 1, x and y may go
+outside); its height follows its own ratio. bg fills the whole content. --fit does not apply.
 
 A layer is a name or id:<n>. A duplicated smart object name also takes name#n. A shared name
 is an error, except in --replace: it targets the visible smart objects with that name. A smart
@@ -193,9 +198,20 @@ async function main(argv: string[]): Promise<number> {
     if (at < 1 || at === spec.length - 1) {
       throw new UsageError(`--replace takes "<layer>=<source>", got "${spec}"`);
     }
-    return [spec.slice(0, at), spec.slice(at + 1)] as const;
+    try {
+      return [spec.slice(0, at), parsePlacedSource(spec.slice(at + 1))] as const;
+    } catch (error) {
+      throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
   });
-  const colors = replacements.filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
+  if (values.fit !== undefined && replacements.some(([, { placement }]) => placement)) {
+    throw new UsageError(
+      "--fit cannot be combined with a placement (@x,y,w=...): the placed logo keeps its own ratio",
+    );
+  }
+  const colors = replacements
+    .map(([selector, { source }]) => [selector, source] as const)
+    .filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
   if (values["match-color"] && colors.length === 0) {
     throw new UsageError("--match-color needs a --replace with a #rrggbb color");
   }
@@ -205,10 +221,10 @@ async function main(argv: string[]): Promise<number> {
   });
   if (values["hide-covers"]) doc.hideCovers();
   for (const layer of values.hide ?? []) doc.setVisible(layer, false);
-  for (const [selector, source] of replacements) {
+  for (const [selector, { source, placement }] of replacements) {
     // In order: a later replacement of a shared source wins.
     // oxlint-disable-next-line no-await-in-loop
-    await doc.replace(selector, source, { fit });
+    await doc.replace(selector, source, { fit, placement });
   }
   const matches: string[] = [];
   if (values["match-color"]) {

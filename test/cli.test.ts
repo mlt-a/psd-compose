@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -337,4 +337,38 @@ test("a replacement that reaches a hidden layer says so, and a visible one stays
   assert.match(hidden.stdout, /^wrote .* \(64x64\)\nreplaced "Logo": 1 layer \(1 hidden\)\n/);
   const visible = run("-i", psd, "-o", await outPath(), "--replace", "Other=#00ff00");
   assert.doesNotMatch(visible.stdout, /replaced/);
+});
+
+test("--replace places a logo with a suffix, and a path with an @ still loads", async () => {
+  const psd = await fixture();
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
+  const logo = join(dir, "me@home.svg");
+  writeFileSync(
+    logo,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>`,
+  );
+  // Content 100x50 drawn in the 16x16 square at the top left: the logo covers its middle half.
+  const placed = await outPath();
+  const result = run("-i", psd, "-o", placed, "--replace", `Logo=${logo}@0.5,0.5,w=0.5,bg=#0000ff`);
+  assert.equal(result.status, 0, result.stderr);
+  const raster = await sharp(placed).raw().toBuffer();
+  assert.deepEqual([...raster.subarray((8 * 64 + 8) * 4, (8 * 64 + 8) * 4 + 3)], [255, 0, 0]);
+  assert.deepEqual([...raster.subarray((8 * 64 + 1) * 4, (8 * 64 + 1) * 4 + 3)], [0, 0, 255]);
+  const plain = await outPath();
+  const loaded = run("-i", psd, "-o", plain, "--replace", `Logo=${logo}`);
+  assert.equal(loaded.status, 0, loaded.stderr);
+  const full = await sharp(plain).raw().toBuffer();
+  assert.deepEqual([...full.subarray((8 * 64 + 8) * 4, (8 * 64 + 8) * 4 + 3)], [255, 0, 0]);
+});
+
+test("a placement with --fit, or a malformed one, is a usage error", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  const fit = run("-i", psd, "-o", out, "--replace", "Logo=a.svg@0.5,0.5,w=0.2", "--fit", "cover");
+  assert.equal(fit.status, 2);
+  assert.match(fit.stderr, /--fit cannot be combined with a placement/);
+  const malformed = run("-i", psd, "-o", out, "--replace", "Logo=a.svg@0.5,0.5");
+  assert.equal(malformed.status, 2);
+  assert.match(malformed.stderr, /w= is required.*Expected "<source>@<x>,<y>,w=<width>/);
+  assert.ok(!existsSync(out));
 });

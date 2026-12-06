@@ -2,7 +2,7 @@ import { renderDocument } from "./composite/compose.ts";
 import { rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
 import { createWarning } from "./psd/model.ts";
-import type { PsdDocument } from "./psd/model.ts";
+import type { Layer, PsdDocument } from "./psd/model.ts";
 import { coverCandidate } from "./psd/cover.ts";
 import { linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -38,9 +38,10 @@ export class Document {
   }
 
   /**
-   * Replaces the content of a smart object. The source is drawn at the size of the content, so
-   * that the placement (perspective, mesh) applies to it as to the original. Layers that share
-   * the source change together: the result lists them.
+   * Replaces the content of the smart objects a selector designates (see `resolveSelector`: a
+   * bare name shared by several smart objects designates the visible ones). The source is drawn
+   * at the size of the content, so that the placement (perspective, mesh) applies to it as to the
+   * original. Layers that share a source change together: the result lists them all.
    */
   async replaceSmartObject(
     selector: string,
@@ -51,25 +52,39 @@ export class Document {
     if (this.#storedPixels) {
       throw new Error("Cannot replace the content of a smart object when drawing stored pixels");
     }
-    const layer = resolveSelector(this.psd, selector);
-    const smart = layer.smartObject!;
-    const linked = new Set(smart.sharedWith);
-    const affected = smartObjects(this.psd).filter((l) => l === layer || linked.has(l.id));
+    const targets = resolveSelector(this.psd, selector);
+    const ids = new Set(targets.flatMap((l) => [l.id, ...l.smartObject!.sharedWith]));
+    const affected = smartObjects(this.psd).filter((l) => ids.has(l.id));
     // A layer drawn from its stored pixels would keep the old content: refuse, do not skip it.
     for (const l of affected) {
       const why = unrenderable(l);
       if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
     }
-    const width = Math.round(smart.contentWidth);
-    const height = Math.round(smart.contentHeight);
-    if (width < 1 || height < 1) {
-      throw new Error(`Cannot replace the content of "${layer.selector}": its size is unknown`);
+    // One layer per distinct source: layers that share one have the same content size.
+    const bySource = new Map<string, Layer>();
+    for (const l of affected) {
+      const { sourceId, contentWidth, contentHeight } = l.smartObject!;
+      if (Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1) {
+        throw new Error(`Cannot replace the content of "${l.selector}": its size is unknown`);
+      }
+      if (!bySource.has(sourceId)) bySource.set(sourceId, l);
     }
-    const { raster, warnings } = await rasterizeSource(source, width, height, fit);
-
-    linkDecodedImage(this.psd, smart.sourceId, raster);
-    invalidateContent(this.psd, smart.sourceId);
-    const ids = new Set(affected.map((l) => l.id));
+    const bySize = new Map<string, Raster>();
+    const sourceWarnings: [Layer, Awaited<ReturnType<typeof rasterizeSource>>["warnings"]][] = [];
+    for (const [sourceId, l] of bySource) {
+      const width = Math.round(l.smartObject!.contentWidth);
+      const height = Math.round(l.smartObject!.contentHeight);
+      let raster = bySize.get(`${width}x${height}`);
+      if (!raster) {
+        // oxlint-disable-next-line no-await-in-loop
+        const drawn = await rasterizeSource(source, width, height, fit);
+        raster = drawn.raster;
+        bySize.set(`${width}x${height}`, raster);
+        sourceWarnings.push([l, drawn.warnings]);
+      }
+      linkDecodedImage(this.psd, sourceId, raster);
+      invalidateContent(this.psd, sourceId);
+    }
     for (const l of affected) invalidateRender(l);
     // What was said about the old content no longer applies.
     this.psd.warnings = this.psd.warnings.filter(
@@ -80,8 +95,10 @@ export class Document {
           (w.code === "smart-object" || w.code === "embedded" || w.code === "source")
         ),
     );
-    for (const { level, feature, detail } of warnings) {
-      this.psd.warnings.push(createWarning("source", level, feature, layer, detail));
+    for (const [l, warnings] of sourceWarnings) {
+      for (const { level, feature, detail } of warnings) {
+        this.psd.warnings.push(createWarning("source", level, feature, l, detail));
+      }
     }
     this.#raster = undefined;
     const replacement = {

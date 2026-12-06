@@ -25,9 +25,9 @@ test("two smart objects with the same name get distinct selectors", async () => 
   // Panel order is top to bottom: the last layer written is listed first.
   assert.equal(second.selector, "Logo#2");
   assert.equal(first.selector, "Logo#1");
-  assert.equal(resolveSelector(doc, "Logo#1"), first);
-  assert.equal(resolveSelector(doc, `id:${second.id}`), second);
-  assert.throws(() => resolveSelector(doc, "Logo"), SelectorError);
+  assert.deepEqual(resolveSelector(doc, "Logo#1"), [first]);
+  assert.deepEqual(resolveSelector(doc, `id:${second.id}`), [second]);
+  assert.deepEqual(resolveSelector(doc, "Logo"), [first, second]);
 });
 
 test("a hidden layer reports visible: false", async () => {
@@ -98,7 +98,7 @@ test("smart objects inside groups are found and listed in panel order", async ()
     doc.layers.map((layer) => layer.name),
     ["Bottom", "Group"],
   );
-  assert.equal(resolveSelector(doc, "Inner").name, "Inner");
+  assert.equal(resolveSelector(doc, "Inner")[0]?.name, "Inner");
 });
 
 test("a vector mask the compositor approximates is reported as a warning", async () => {

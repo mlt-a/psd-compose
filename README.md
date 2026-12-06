@@ -37,6 +37,8 @@ Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode
 
 A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`. Only smart objects get a `name#n`: other layers take a name or `id:<n>`.
 
+Mock-ups often hold several smart objects with one name, such as a hidden `Design#1` and a visible `Design#2`, or two visible `Screen` layers. `--replace` with the bare name targets all the visible ones. A layer is visible when it and its parent groups are. `name#n` and `id:<n>` target exactly one.
+
 ### Render: `calque -i <psd> -o <file> [options]`
 
 Composes the document and writes a PNG (or a JPEG for a `.jpg` path). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
@@ -57,7 +59,9 @@ calque -i mockup.psd -o out.png \
 
 A `--replace` selector names a smart object first, then a fill layer. A name shared by both goes to the smart object: use `id:<n>` for the fill layer. An unknown or ambiguous selector lists the smart objects and the fill layers.
 
-All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them under `replacements[].affectedLayers`. A recolor lists the fill layer as `id:<n>`.
+A name shared by several smart objects replaces the visible ones. If none is visible, it is an error that lists the candidates: pick one with `name#n` or `id:<n>`. A name shared by several fill layers is always an error. `--hide` stays strict: a name shared by several layers is an error.
+
+All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
 `--replace`, `--hide`, `--fit` and `--width` without `-o` are usage errors: they would do nothing.
 
@@ -78,7 +82,7 @@ Read the JSON on stdout, then open the PNG. The cycle:
 1. Describe the file: `calque -i mockup.psd --json`.
 2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
 3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: hide it with `--hide id:<n>`.
-4. Render: `calque -i mockup.psd --hide id:12 --replace "Design=logo.svg" -o out.png --json`.
+4. Render: `calque -i mockup.psd --hide id:12 --replace "Design=logo.svg" -o out.png --json`. A bare name replaces every visible smart object with that name: no need for one `--replace` per copy.
 5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"` (or `id:<n>`). It takes only a `#rrggbb` color.
 6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 

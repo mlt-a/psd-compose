@@ -33,7 +33,8 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
 smart object content (see "content" when describing). A fill layer only takes a #rrggbb color.
 A layer is a name, name#n or id:<n>. For --replace, a smart object wins over a fill layer
-with the same name.
+with the same name. A name shared by several smart objects replaces the visible ones, and fails
+when none is visible: use name#n or id:<n> to pick one.
 
 A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
 --displacement-map.

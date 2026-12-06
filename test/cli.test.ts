@@ -128,15 +128,40 @@ test("a positional argument, an unknown option or a missing -i exits 2 with the 
   }
 });
 
-test("an ambiguous selector exits 1 and lists the candidates", async () => {
+test("a name shared by smart objects that are all hidden exits 1 and lists the candidates", async () => {
   const psd = await writeFixture([
     pixelLayer("Background"),
-    smartObjectLayer("Logo", { sourceId: guid(1) }),
-    smartObjectLayer("Logo", { sourceId: guid(2), x: 20 }),
+    smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
+    smartObjectLayer("Logo", { sourceId: guid(2), x: 20, hidden: true }),
   ]);
   const { status, stderr } = calque("-i", psd, "-o", await outPath(), "--replace", "Logo=#ff0000");
   assert.equal(status, 1);
-  assert.match(stderr, /Ambiguous selector "Logo", use one of: "Logo#1" \(id:\d+\), "Logo#2"/);
+  assert.match(stderr, /Ambiguous selector "Logo".*"Logo#1" \(id:\d+\), "Logo#2"/);
+});
+
+test("a name shared by smart objects replaces the visible ones in one entry", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
+    smartObjectLayer("Logo", { sourceId: guid(2), x: 20 }),
+    smartObjectLayer("Logo", { sourceId: guid(3), x: 40 }),
+  ]);
+  const { status, stdout } = calque(
+    "-i",
+    psd,
+    "-o",
+    await outPath(),
+    "--json",
+    "--replace",
+    "Logo=#ff0000",
+  );
+  assert.equal(status, 0);
+  const { replacements } = JSON.parse(stdout);
+  assert.equal(replacements.length, 1);
+  assert.deepEqual(
+    replacements[0].affectedLayers.map((l: { selector: string }) => l.selector),
+    ["Logo#1", "Logo#2"],
+  );
 });
 
 test("--help prints the usage on stdout and exits 0", () => {

@@ -45,20 +45,39 @@ export function assignSelectors(layers: Layer[]): void {
 
 export class SelectorError extends Error {}
 
-export function resolveSelector(doc: PsdDocument, selector: string): Layer {
+/** Layers that are visible themselves, with every ancestor. */
+function visibleLayers(layers: Layer[], parentVisible = true, found = new Set<Layer>()) {
+  for (const layer of layers) {
+    const visible = parentVisible && layer.visible;
+    if (visible) found.add(layer);
+    if (layer.children) visibleLayers(layer.children, visible, found);
+  }
+  return found;
+}
+
+/**
+ * The smart objects a selector designates. `id:<n>` and `name#n` name one. A bare name shared by
+ * several smart objects designates the visible ones: an error when none is visible.
+ */
+export function resolveSelector(doc: PsdDocument, selector: string): Layer[] {
   const objects = smartObjects(doc);
   const byId = /^id:(\d+)$/.exec(selector);
   if (byId) {
     const found = objects.find((layer) => layer.id === Number(byId[1]));
     if (!found) throw new SelectorError(`No smart object with ${selector}`);
-    return found;
+    return [found];
   }
   const exact = objects.filter((layer) => layer.selector === selector);
-  if (exact.length === 1) return exact[0]!;
+  if (exact.length === 1) return exact;
   const sameName = objects.filter((layer) => layer.name === selector);
   if (sameName.length > 1) {
+    const visible = visibleLayers(doc.layers);
+    const shown = sameName.filter((layer) => visible.has(layer));
+    if (shown.length > 0) return shown;
     const candidates = sameName.map((layer) => `"${layer.selector}" (id:${layer.id})`).join(", ");
-    throw new SelectorError(`Ambiguous selector "${selector}", use one of: ${candidates}`);
+    throw new SelectorError(
+      `Ambiguous selector "${selector}": none of the smart objects with this name is visible, use one of: ${candidates}`,
+    );
   }
   const available = objects.map((layer) => `"${layer.selector}"`).join(", ") || "none";
   throw new SelectorError(`No smart object matches "${selector}". Available: ${available}`);
@@ -112,7 +131,9 @@ export function resolveFill(doc: PsdDocument, selector: string): Layer {
   throw new SelectorError(`No fill layer matches "${selector}". Available: ${available}`);
 }
 
-export type ReplaceTarget = { kind: "smart-object" | "fill"; layer: Layer };
+export type ReplaceTarget =
+  | { kind: "smart-object"; layers: Layer[] }
+  | { kind: "fill"; layer: Layer };
 
 /**
  * What `--replace` targets: a smart object when the selector matches one, else a fill layer. So
@@ -121,7 +142,7 @@ export type ReplaceTarget = { kind: "smart-object" | "fill"; layer: Layer };
 export function resolveReplaceTarget(doc: PsdDocument, selector: string): ReplaceTarget {
   const objects = smartObjects(doc);
   const isSmart = objects.some((l) => l.selector === selector || matchesFill(l, selector));
-  if (isSmart) return { kind: "smart-object", layer: resolveSelector(doc, selector) };
+  if (isSmart) return { kind: "smart-object", layers: resolveSelector(doc, selector) };
   if (fillLayers(doc).some((layer) => matchesFill(layer, selector))) {
     return { kind: "fill", layer: resolveFill(doc, selector) };
   }

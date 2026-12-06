@@ -70,6 +70,82 @@ test("an ambiguous selector fails and lists the candidates", async () => {
   );
 });
 
+const hidden = (layer: Layer): Layer => ({ ...layer, hidden: true });
+const selectors = (result: { affectedLayers: { selector: string }[] }) =>
+  result.affectedLayers.map((l) => l.selector).toSorted();
+
+test("a bare name replaces the visible smart object and leaves the hidden one", async () => {
+  const doc = await openOver([
+    hidden(placed("Design", guid(1), [0, 0, 20, 20])),
+    placed("Design", guid(2), [30, 30, 50, 50]),
+  ]);
+  const result = await doc.replaceSmartObject("Design", "#ff0000");
+  // Panel order: the layer written last is Design#1.
+  assert.deepEqual(selectors(result), ["Design#1"]);
+  doc.setVisible("Design#2", true);
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 40, 40), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 10, 10), [10, 20, 30, 255]);
+});
+
+test("a bare name replaces every visible smart object, with one replacement entry", async () => {
+  const doc = await openOver([
+    placed("Screen", guid(1), [0, 0, 20, 20]),
+    placed("Screen", guid(2), [30, 30, 50, 50]),
+    placed("Other", guid(2), [0, 40, 10, 50]),
+  ]);
+  const result = await doc.replaceSmartObject("Screen", "#00ff00");
+  assert.deepEqual(selectors(result), ["Other", "Screen#1", "Screen#2"]);
+  assert.equal(doc.report().replacements.length, 1);
+  const raster = doc.render();
+  for (const [x, y] of [
+    [10, 10],
+    [40, 40],
+    [5, 45],
+  ]) {
+    assert.deepEqual(pixel(raster, x!, y!), [0, 255, 0, 255]);
+  }
+});
+
+test("a bare name shared by smart objects that are all hidden is ambiguous", async () => {
+  const doc = await openOver([
+    hidden(placed("Design", guid(1), [0, 0, 20, 20])),
+    hidden(placed("Design", guid(2), [30, 30, 50, 50])),
+  ]);
+  await assert.rejects(
+    doc.replaceSmartObject("Design", "#ff0000"),
+    (error: Error) =>
+      error instanceof SelectorError && /"Design#1".*"Design#2"/.test(error.message),
+  );
+});
+
+test("name#n and id:n replace exactly one smart object", async () => {
+  const doc = await openOver([
+    placed("Screen", guid(1), [0, 0, 20, 20]),
+    placed("Screen", guid(2), [30, 30, 50, 50]),
+  ]);
+  assert.deepEqual(selectors(await doc.replaceSmartObject("Screen#2", "#ff0000")), ["Screen#2"]);
+  const id = doc.psd.layers.find((l) => l.selector === "Screen#1")!.id;
+  assert.deepEqual(selectors(await doc.replaceSmartObject(`id:${id}`, "#ff0000")), ["Screen#1"]);
+});
+
+test("a smart object in a hidden group counts as hidden", async () => {
+  const doc = await openOver([
+    {
+      name: "Group",
+      hidden: true,
+      children: [placed("Design", guid(1), [0, 0, 20, 20])],
+    },
+    placed("Design", guid(2), [30, 30, 50, 50]),
+  ]);
+  assert.deepEqual(selectors(await doc.replaceSmartObject("Design", "#ff0000")), ["Design#1"]);
+  const inGroup = openOver([
+    { name: "Group", hidden: true, children: [placed("Design", guid(1), [0, 0, 20, 20])] },
+    hidden(placed("Design", guid(2), [30, 30, 50, 50])),
+  ]);
+  await assert.rejects((await inGroup).replaceSmartObject("Design", "#ff0000"), SelectorError);
+});
+
 test("an SVG without dimensions keeps its aspect ratio under contain", async () => {
   const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
   // 20x10 by its drawing: drawn at 40x20, centered in the 40x40 content.

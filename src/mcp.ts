@@ -36,9 +36,18 @@ export function createServer(): McpServer {
     return doc;
   }
 
-  /** The report of the document as JSON, then a preview of the current render. */
-  async function answer(id: string, doc: Document, extra: object = {}): Promise<CallToolResult> {
-    const report = { id, ...extra, ...doc.report() };
+  /**
+   * The report of the document as JSON, then a preview of the current render. The layer tree is
+   * large and only open_document needs to send it: later calls leave it out.
+   */
+  async function answer(
+    id: string,
+    doc: Document,
+    extra: object = {},
+    withLayers = false,
+  ): Promise<CallToolResult> {
+    const { layers, ...rest } = doc.report();
+    const report = { id, ...extra, ...rest, ...(withLayers && { layers }) };
     const preview = await encodePreview(doc.render(), PREVIEW_SIDE);
     return {
       content: [
@@ -71,7 +80,8 @@ export function createServer(): McpServer {
         "  and `contentWidth` x `contentHeight`: draw your SVG with that viewBox, so the logo has",
         "  the shape of the area it is placed on.",
         "  `replaceable: false` says the tool would refuse it, with the `reason`.",
-        "- `layers` is the whole layer tree: pass `id:<id>` as `layer` to set_layer_visibility.",
+        "- `layers` is the whole layer tree, sent by this tool only: pass `id:<id>` as `layer` to",
+        "  set_layer_visibility.",
         '- `warnings` names what the engine cannot draw. A warning with `code: "cover"` means a top',
         "  layer (often an instruction sheet) hides the mock-up: hide it with set_layer_visibility",
         '  (`layer: "id:<id>"`) before judging the preview.',
@@ -84,12 +94,16 @@ export function createServer(): McpServer {
     },
     guarded(async ({ path }) => {
       const doc = await Document.open(path);
-      const id = `doc${counter + 1}`;
-      // Registered once the answer is built: an id the agent never received would leak the document.
-      const result = await answer(id, doc);
-      counter++;
+      // The id is taken before any await: two concurrent opens must not share one.
+      const id = `doc${++counter}`;
       documents.set(id, doc);
-      return result;
+      try {
+        return await answer(id, doc, {}, true);
+      } catch (error) {
+        // An id the agent never received would leak the document.
+        documents.delete(id);
+        throw error;
+      }
     }),
   );
 
@@ -148,7 +162,7 @@ export function createServer(): McpServer {
         "Show or hide any layer or group, then return the updated report and preview. Hiding a",
         "group hides its children.",
         'Use it to hide the layer named by a `code: "cover"` warning, or any layer that gets in',
-        "the way of the logo: take its `id` from `layers` and pass `id:<id>`.",
+        "the way of the logo: take its `id` from the `layers` of open_document and pass `id:<id>`.",
         "The change is in memory: the PSD file is not modified.",
       ].join("\n"),
       inputSchema: z.object({

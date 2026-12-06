@@ -121,7 +121,7 @@ function replaceBlock(layer: Layer, byId: Map<number, Layer>): string | undefine
   for (const id of layer.smartObject!.sharedWith) {
     const other = byId.get(id);
     const why = other && unrenderable(other);
-    if (why) return `"${other.selector}" shares its content: ${why}`;
+    if (why) return `"${other.selector ?? `id:${other.id}`}" shares its content: ${why}`;
   }
   return undefined;
 }
@@ -280,7 +280,9 @@ function summary(result: DocumentVerification, layers: LayerVerification[]): str
   const objects =
     layers.length === 0
       ? ""
-      : `; ${compared.length - failing.length} of ${compared.length} compared smart objects reach ${LAYER_PSNR_MIN} dB visible at 1/4${failing.length > 0 ? ` (below: ${failing.join(", ")})` : ""}`;
+      : compared.length === 0
+        ? "; no smart object compared"
+        : `; ${compared.length - failing.length} of ${compared.length} compared smart objects reach ${LAYER_PSNR_MIN} dB visible at 1/4${failing.length > 0 ? ` (below: ${failing.join(", ")})` : ""}`;
   return `Fidelity: ${document}${objects}`;
 }
 

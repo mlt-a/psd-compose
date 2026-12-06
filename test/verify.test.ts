@@ -10,6 +10,7 @@ import {
   comparePixels,
   verifyDocument,
 } from "../src/verify.ts";
+import type { LayerVerification } from "../src/verify.ts";
 import { formatVerify } from "../src/report.ts";
 import { fixtureDocument, solidLayer } from "./fixtures/synthetic.ts";
 
@@ -70,6 +71,51 @@ test("formatVerify ends with the verdict against the document bar", () => {
     formatVerify(passing),
     new RegExp(`Fidelity: document reaches ${DOCUMENT_PSNR_MIN} dB`),
   );
+});
+
+function layerResult(selector: string, overrides: Partial<LayerVerification>): LayerVerification {
+  return {
+    id: 1,
+    name: selector,
+    selector,
+    kind: "plain",
+    filters: [],
+    available: true,
+    psnr: 40,
+    psnrQuarter: 40,
+    psnrQuarterVisible: 40,
+    passed: true,
+    maxError: 1,
+    pixels: 10,
+    ...overrides,
+  };
+}
+
+test("formatVerify counts the compared smart objects and names those below the bar", () => {
+  const stored = preview((x) => (x < 4 ? [255, 0, 0, 255] : [200, 200, 200, 255]));
+  const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
+  const text = formatVerify(result, [
+    layerResult("Logo", {}),
+    layerResult("Cup", { psnrQuarterVisible: 20, passed: false }),
+    layerResult("Gone", { available: false, reason: "no content", passed: null }),
+  ]);
+  assert.match(text, /Cup \[plain\] FAIL/);
+  assert.match(text, /Logo \[plain\] pass/);
+  assert.match(
+    text,
+    new RegExp(
+      `Fidelity: document reaches ${DOCUMENT_PSNR_MIN} dB at 1/4; 1 of 2 compared smart objects reach ${LAYER_PSNR_MIN} dB visible at 1/4 \\(below: Cup\\)`,
+    ),
+  );
+});
+
+test("formatVerify says so when no smart object could be compared", () => {
+  const stored = preview((x) => (x < 4 ? [255, 0, 0, 255] : [200, 200, 200, 255]));
+  const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
+  const text = formatVerify(result, [
+    layerResult("Gone", { available: false, reason: "no content", passed: null }),
+  ]);
+  assert.match(text, /; no smart object compared$/);
 });
 
 /** A smooth texture sampled at a sub-pixel offset, as a grid of premultiplied opaque pixels. */

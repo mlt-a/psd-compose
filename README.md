@@ -69,7 +69,7 @@ claude mcp add calque -- node /path/to/calque/dist/cli.js mcp
 | `export_image`           | Writes the render to a PNG or JPEG file, optionally resized. Refuses a `.psd` path. |
 | `close_document`         | Frees a document.                                                            |
 
-Every tool but `close_document` returns the JSON report and a PNG preview of at most 1024 px on its longest side. Documents live in memory for the session. The PSD file is never modified.
+Every tool but `close_document` returns the JSON report and a PNG preview of at most 1024 px on its longest side. Only `open_document` includes the `layers` tree: take layer ids from it. Documents live in memory for the session. The PSD file is never modified.
 
 The intended loop for an agent:
 
@@ -80,7 +80,7 @@ The intended loop for an agent:
 
 ## The report
 
-`calque inspect --json`, `calque render` (which adds `file`) and every MCP tool (which add `id`, and `file` for `export_image`) return the same report:
+`calque inspect --json`, `calque render` (which adds `file`) and every MCP tool (which add `id`, and `file` for `export_image`) return the same report, except that MCP tools other than `open_document` leave out `layers`:
 
 | Key            | Content                                                                                              |
 | -------------- | ---------------------------------------------------------------------------------------------------- |

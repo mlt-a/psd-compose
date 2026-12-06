@@ -4,7 +4,7 @@ Photoshop is closed and calque has no copy of it. Every constant below was set a
 
 Reading the figures:
 
-- Layer figures are PSNR in dB at 1/4 resolution, over what is visible once the layer and group masks apply. The bar is 33 dB (`LAYER_PSNR_BAR` in `src/verify.ts`).
+- Layer figures are PSNR in dB at 1/4 resolution, over what is visible once the layer and group masks apply. The bar is 33 dB (`LAYER_PSNR_MIN` in `src/verify.ts`).
 - At full resolution, a quarter pixel of sub-pixel phase costs about 11 dB. A quad that is off by 2 px falls to at most 29.7 dB at 1/4, so 33 dB at 1/4 catches a real misplacement and forgives resampling phase.
 - "Not measured" means no figure was recorded, not that the value is arbitrary.
 
@@ -14,7 +14,7 @@ Reading the figures:
 
 - Rule: the mip level of a triangle is `log2(texels per pixel) - 0.5`, never below 0.
 - Why: a plain trilinear level is blurrier than Photoshop's reduction. The bias sharpens it.
-- Measure: -0.5 gave the best match to the stored pixels over the corpus. The dB gain against a bias of 0 was not recorded. 
+- Measure: -0.5 gave the best match to the stored pixels over the corpus. The dB gain against a bias of 0 was not recorded.
 - Residual: none identified. Photoshop's resampler has a sub-pixel phase that calque does not copy, which is why the oracle works at 1/4.
 
 ### Lattice steps (`PERSPECTIVE_DIVISIONS` and `WARP_DIVISIONS`, `src/smart-object/render.ts`)

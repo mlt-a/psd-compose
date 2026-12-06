@@ -134,8 +134,6 @@ test("an agent hides an ordinary layer with the id from the report alone", async
     layer: `id:${sticker.id}`,
     visible: false,
   });
-  const after = hidden.report.layers.find((l: { id: number }) => l.id === sticker.id);
-  assert.equal(after.visible, false);
   const { data, info } = await sharp(Buffer.from(hidden.image!.data!, "base64"))
     .raw()
     .toBuffer({ resolveWithObject: true });

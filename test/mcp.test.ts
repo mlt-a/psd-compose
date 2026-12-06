@@ -55,6 +55,7 @@ test("open then replace returns the report and a decodable PNG preview", async (
   assert.equal(opened.report.id, "doc1");
   assert.equal(opened.report.smartObjects[0].selector, "Logo");
   assert.equal(opened.report.smartObjects[0].contentWidth, 40);
+  assert.equal(opened.report.layers.length, 2);
 
   const replaced = parts(
     await client.callTool({
@@ -63,6 +64,8 @@ test("open then replace returns the report and a decodable PNG preview", async (
     }),
   );
   assert.equal(replaced.report.replacements[0].selector, "Logo");
+  // The layer tree comes with open_document only.
+  assert.equal(replaced.report.layers, undefined);
   assert.equal(replaced.image?.mimeType, "image/png");
   // Raw base64, not a data: URL.
   const png = Buffer.from(replaced.image!.data!, "base64");
@@ -140,7 +143,6 @@ test("set_layer_visibility hides a layer in the preview and the report", async (
     .toBuffer({ resolveWithObject: true });
   assert.deepEqual([...data.subarray(0, 3)], [255, 255, 255]);
   assert.equal(info.channels >= 3, true);
-  assert.equal(JSON.stringify(hidden.report.layers).includes('"visible":false'), true);
 });
 
 test("export_image writes the render at the requested width and format", async () => {
@@ -157,4 +159,16 @@ test("export_image writes the render at the requested width and format", async (
   assert.ok(exported.report.file);
   const meta = await sharp(out).metadata();
   assert.deepEqual([meta.format, meta.width, meta.height], ["jpeg", 32, 32]);
+});
+
+test("a failed open does not consume a document id", async () => {
+  const path = await writeFixture([solidLayer("Background", WHITE)]);
+  const client = await connect();
+  const failed = await client.callTool({
+    name: "open_document",
+    arguments: { path: `${path}.missing` },
+  });
+  assert.equal(failed.isError, true);
+  const opened = parts(await client.callTool({ name: "open_document", arguments: { path } }));
+  assert.equal(opened.report.id, "doc1");
 });

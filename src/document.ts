@@ -10,11 +10,10 @@ import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from ".
 import type { Fit, LoadedSource } from "./image-io.ts";
 import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
-import type { Layer, PsdDocument, Quad, SmartObjectInfo } from "./psd/model.ts";
+import type { Layer, PsdDocument, Quad, Warning } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import {
   addedDisplace,
-  decodedImage,
   forgetLayerImage,
   linkAddedDisplace,
   linkDecodedImage,
@@ -34,16 +33,15 @@ import { buildReport } from "./report.ts";
 import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
 import { luminanceMap, meanLuminance } from "./raster/luminance.ts";
-import { embroider } from "./raster/embroidery.ts";
-import { contentOf, invalidateContent } from "./smart-object/content.ts";
+import { MIN_THREAD_PX, embroider } from "./raster/embroidery.ts";
+import { contentRaster, invalidateContent } from "./smart-object/content.ts";
+import { meanSide, sides } from "./smart-object/homography.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
 
 /** Texels per document pixel of an SVG placed larger than its content. */
 const SVG_OVERSAMPLE = 2;
 /** Largest side of a drawn SVG: its pyramid holds float RGBA. */
 const MAX_SVG_SIDE = 4096;
-
-const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
 
 /**
  * How many times the content size an SVG is drawn, for its largest placement. Only an enlarged
@@ -55,14 +53,22 @@ function svgScale(placed: Layer[], contentWidth: number, contentHeight: number):
   const height = Math.round(contentHeight);
   let ratio = 0;
   for (const l of placed) {
-    const [a, b, c, d] = l.smartObject!.quad;
-    const across = Math.max(length(a, b), length(d, c)) / width;
-    const down = Math.max(length(a, d), length(b, c)) / height;
+    const [top, right, bottom, left] = sides(l.smartObject!.quad);
+    const across = Math.max(top, bottom) / width;
+    const down = Math.max(left, right) / height;
     ratio = Math.max(ratio, across, down);
   }
   if (ratio <= 1) return 1;
   const cap = Math.floor(MAX_SVG_SIDE / Math.max(width, height));
   return Math.max(1, Math.min(Math.ceil(SVG_OVERSAMPLE * ratio), cap));
+}
+
+const THREAD_WARNING = "embroidery thread";
+
+/** A thread of `thread` document pixels, in pixels of the content shown through `quad`: 0 for a quad with no size. */
+function threadInContentPixels(content: Raster, quad: Quad, thread: number): number {
+  const side = meanSide(quad);
+  return side > 0 ? ((content.width + content.height) / 2) * (thread / side) : 0;
 }
 
 export interface ReplaceOptions {
@@ -96,6 +102,8 @@ export class Document {
   readonly psd: PsdDocument;
   readonly #storedPixels: boolean;
   readonly #replacements: Replacement[] = [];
+  /** The embroidery of each source, as a selector of its first layer: a replacement drops it. */
+  readonly #stitching = new Map<string, { selector: string; options: EmbroiderOptions }>();
   #raster: Raster | undefined;
 
   private constructor(psd: PsdDocument, storedPixels: boolean) {
@@ -181,11 +189,8 @@ export class Document {
         return [sourceId, await bySize.get(size)!] as const;
       }),
     );
-    for (const [sourceId, raster] of drawn) {
-      linkDecodedImage(this.psd, sourceId, raster);
-      invalidateContent(this.psd, sourceId);
-    }
-    for (const l of affected) invalidateRender(l);
+    this.#applyContent(affected, new Map(drawn));
+    for (const sourceId of contents.keys()) this.#stitching.delete(sourceId);
     // What was said about the old content no longer applies.
     const ids = new Set(affected.map((l) => l.id));
     this.psd.warnings = this.psd.warnings.filter(
@@ -201,7 +206,6 @@ export class Document {
     for (const { level, feature, detail } of warnings.values()) {
       this.psd.warnings.push(createWarning("source", level, feature, targets[0]!, detail));
     }
-    this.#raster = undefined;
     const replacement = {
       selector,
       affectedLayers: affected.map((l) => ({ id: l.id, selector: l.selector ?? `id:${l.id}` })),
@@ -235,51 +239,47 @@ export class Document {
     if (!Number.isFinite(thread) || thread <= 0 || !Number.isFinite(angle)) {
       throw new Error("Cannot embroider: thread must be a number above 0 and angle a number");
     }
-    const first = new Map(
-      resolveSelector(this.psd, selector).map((l) => [l.smartObject!.sourceId, l.smartObject!]),
-    );
+    const first = new Map<string, Layer>();
+    for (const l of resolveSelector(this.psd, selector)) {
+      if (!first.has(l.smartObject!.sourceId)) first.set(l.smartObject!.sourceId, l);
+    }
     const affected = smartObjects(this.psd).filter((l) => first.has(l.smartObject!.sourceId));
     this.#assertRenderable(affected, "embroider");
     // Embroider every source before linking any: a failure must not leave the document half done.
-    const stitched = [...first].map(([sourceId, smart]) => {
-      const content = this.#contentRaster(smart);
-      const [a, b, c, d] = smart.quad;
-      const side = (length(a, b) + length(b, c) + length(c, d) + length(d, a)) / 4;
-      if (!(side > 0)) throw new Error(`Cannot embroider "${selector}": its placement has no size`);
-      const pixels = ((content.width + content.height) / 2) * (thread / side);
-      if (pixels < 2) {
+    const stitched = new Map<string, Raster>();
+    const thin: Warning[] = [];
+    for (const [sourceId, layer] of first) {
+      const content = contentRaster(this.psd, layer.smartObject!, renderDocument);
+      const pixels = threadInContentPixels(content, layer.smartObject!.quad, thread);
+      if (!(pixels > 0))
+        throw new Error(`Cannot embroider "${selector}": its placement has no size`);
+      if (pixels < MIN_THREAD_PX) {
         // Under two texels a thread has no profile left: the stitches turn to moiré or a flat tint.
-        const layer = affected.find((l) => l.smartObject!.sourceId === sourceId)!;
         const detail = `${pixels.toFixed(2)} content px per thread: replace with a larger image or raise thread=`;
-        this.psd.warnings.push(
-          createWarning("source", "approximate", "embroidery thread", layer, detail),
-        );
+        thin.push(createWarning("source", "approximate", THREAD_WARNING, layer, detail));
       }
-      return [sourceId, embroider(content, { thread: pixels, angle })] as const;
-    });
-    for (const [sourceId, raster] of stitched) {
+      stitched.set(sourceId, embroider(content, { thread: pixels, angle }));
+    }
+    this.#applyContent(affected, stitched);
+    for (const [sourceId, layer] of first) {
+      this.#stitching.set(sourceId, { selector: `id:${layer.id}`, options: { thread, angle } });
+    }
+    // A second embroidery replaces the warning of the first.
+    const ids = new Set(affected.map((l) => l.id));
+    this.psd.warnings = this.psd.warnings.filter(
+      (w) => !(w.feature === THREAD_WARNING && w.layerId !== undefined && ids.has(w.layerId)),
+    );
+    this.psd.warnings.push(...thin);
+  }
+
+  /** Links a new content to each source, and drops what was drawn from the old one. */
+  #applyContent(affected: Layer[], rasters: Map<string, Raster>): void {
+    for (const [sourceId, raster] of rasters) {
       linkDecodedImage(this.psd, sourceId, raster);
       invalidateContent(this.psd, sourceId);
     }
     for (const l of affected) invalidateRender(l);
     this.#raster = undefined;
-  }
-
-  /** The content of a smart object as straight RGBA, at its own size. */
-  #contentRaster(smart: SmartObjectInfo): Raster {
-    const decoded = decodedImage(this.psd, smart.sourceId);
-    if (decoded) return decoded;
-    const content = contentOf(this.psd, smart, renderDocument);
-    if ("reason" in content) throw new Error(`Cannot embroider: ${content.reason}`);
-    const { width, height, data: premultiplied } = content.pyramid.levels[0]!;
-    const data = new Uint8ClampedArray(width * height * 4);
-    for (let i = 0; i < data.length; i += 4) {
-      const a = premultiplied[i + 3]!;
-      if (a <= 0) continue;
-      for (let c = 0; c < 3; c++) data[i + c] = (premultiplied[i + c]! / a) * 255;
-      data[i + 3] = a * 255;
-    }
-    return { width, height, data };
   }
 
   /**
@@ -385,6 +385,12 @@ export class Document {
       );
     }
     const layers = resolveReplaceTarget(this.psd, selector);
+    // A replacement starts the content again: stitch it anew, or the color would be measured bare.
+    const stitching = new Map<string, { selector: string; options: EmbroiderOptions }>();
+    for (const l of layers) {
+      const entry = l.smartObject && this.#stitching.get(l.smartObject.sourceId);
+      if (entry) stitching.set(l.smartObject!.sourceId, entry);
+    }
     const known = this.#replacements.length;
     const options = { storedPixels: this.#storedPixels };
     let rows: [number, number] | undefined;
@@ -392,6 +398,7 @@ export class Document {
     const use = async (source: Rgb) => {
       current = toHex(source);
       await this.replace(selector, current);
+      for (const stitch of stitching.values()) this.embroider(stitch.selector, stitch.options);
     };
     // The pixels the layers' color reaches, found once from the first source and a probe far
     // from it: what an opaque layer above hides never moves and is not measured.

@@ -8,7 +8,7 @@ import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
 import { embroider } from "../src/raster/embroidery.ts";
 import { parsePlacedSource } from "../src/placement.ts";
-import { SelectorError } from "../src/psd/selector.ts";
+import { SelectorError, resolveSelector } from "../src/psd/selector.ts";
 import { decodedImage } from "../src/psd/pixels.ts";
 import {
   fillLayer,
@@ -763,27 +763,36 @@ test("displace is refused when stored pixels are drawn", async () => {
   assert.throws(() => doc.displace("Logo", "Background"), /stored pixels/);
 });
 
+/** A document whose smart object `Logo` (content 40x40) is placed in `rect` and filled with red. */
+async function redLogo(rect: [number, number, number, number]): Promise<Document> {
+  const doc = await openOver([placed("Logo", guid(1), rect)]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  return doc;
+}
+
 test("embroider scales the thread from document pixels to content pixels by the size of the placement", async () => {
   // The content is 40x40 and shown in 20x20: a thread of 2 document pixels is 4 content pixels.
-  const doc = await openOver([placed("Logo", guid(1), [4, 4, 24, 24])]);
-  await doc.replaceSmartObject("Logo", "#ff0000");
+  const doc = await redLogo([4, 4, 24, 24]);
   doc.embroider("Logo", { thread: 2, angle: 30 });
   const red = rasterFrom(40, 40, () => [255, 0, 0, 255]);
   assert.deepEqual(decodedImage(doc.psd, guid(1)), embroider(red, { thread: 4, angle: 30 }));
 });
 
 test("embroider warns when a thread is under two content pixels", async () => {
-  const doc = await openOver([placed("Logo", guid(1), [4, 4, 24, 24])]);
-  await doc.replaceSmartObject("Logo", "#ff0000");
+  const doc = await redLogo([4, 4, 24, 24]);
+  const thin = () => doc.psd.warnings.filter((w) => w.message.includes("embroidery thread"));
   doc.embroider("Logo", { thread: 2 });
-  assert.ok(!doc.psd.warnings.some((w) => w.message.includes("embroidery thread")));
+  assert.equal(thin().length, 0);
   doc.embroider("Logo", { thread: 0.5 });
-  assert.ok(doc.psd.warnings.some((w) => w.message.includes("approximate: embroidery thread")));
+  doc.embroider("Logo", { thread: 0.5 });
+  assert.equal(thin().length, 1);
+  assert.match(thin()[0]!.message, /approximate: embroidery thread/);
+  doc.embroider("Logo", { thread: 2 });
+  assert.equal(thin().length, 0);
 });
 
 test("embroider keeps the shape the placement draws, and a later replacement starts again", async () => {
-  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
-  await doc.replaceSmartObject("Logo", "#ff0000");
+  const doc = await redLogo([4, 4, 44, 44]);
   const flat = doc.render().data.slice();
   doc.embroider("Logo");
   assert.notDeepEqual(doc.render().data, flat);
@@ -815,4 +824,28 @@ test("embroider refuses a layer that is not a smart object, a bad option and sto
   ]);
   const stored = await Document.open(path, { storedPixels: true });
   assert.throws(() => stored.embroider("Logo"), /stored pixels/);
+});
+
+test("embroider scales the thread by the first layer of a source, not the last", async () => {
+  const doc = await openOver([
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+    placed("Logo", guid(1), [48, 4, 58, 14]),
+  ]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  const [first] = resolveSelector(doc.psd, "Logo");
+  const side = first!.smartObject!.quad[1][0] - first!.smartObject!.quad[0][0];
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  const red = rasterFrom(40, 40, () => [255, 0, 0, 255]);
+  const expected = embroider(red, { thread: 2 * (40 / side), angle: 30 });
+  assert.deepEqual(decodedImage(doc.psd, guid(1)), expected);
+});
+
+test("matchColor keeps the embroidery of the layer it matches", async () => {
+  const doc = await redLogo([4, 4, 24, 24]);
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  await doc.matchColor("Logo", "#aa2222");
+  const image = decodedImage(doc.psd, guid(1))!;
+  const flat = rasterFrom(40, 40, () => [image.data[0]!, image.data[1]!, image.data[2]!, 255]);
+  assert.notDeepEqual(image.data, flat.data);
+  assert.equal(image.data.length, 40 * 40 * 4);
 });

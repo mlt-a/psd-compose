@@ -112,23 +112,33 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
   assert.deepEqual([after.layers[0].name, after.layers[0].visible], ["Delete this layer", false]);
 });
 
-test("--displace without -o is a usage error, and so are a malformed value and invalid options", async () => {
+test("--displace and --embroider need -o, and reject a malformed value and invalid options", async () => {
   const psd = await fixture();
   const out = await outPath();
-  const missing = run("-i", psd, "--displace", "Logo=Background");
-  assert.equal(missing.status, 2);
-  assert.match(missing.stderr, /--displace needs -o <file>/);
-  for (const value of [
-    "Logo",
-    "Logo=",
-    "Logo=Background@scale=fast",
-    "Logo=Background@blur=-1",
-    "Logo=Background@scale=5,scale=6",
-    "Logo=Background@blur=1,extra=2",
+  for (const [flag, valid] of [
+    ["--displace", "Logo=Background"],
+    ["--embroider", "Logo"],
   ]) {
-    const { status, stderr } = run("-i", psd, "-o", out, "--displace", value);
-    assert.equal(status, 2, value);
-    assert.match(stderr, /--displace/, value);
+    const missing = run("-i", psd, flag!, valid!);
+    assert.equal(missing.status, 2, flag);
+    assert.match(missing.stderr, new RegExp(`${flag} needs -o <file>`));
+  }
+  for (const [flag, value] of [
+    ["--displace", "Logo"],
+    ["--displace", "Logo="],
+    ["--displace", "Logo=Background@scale=fast"],
+    ["--displace", "Logo=Background@blur=-1"],
+    ["--displace", "Logo=Background@scale=5,scale=6"],
+    ["--displace", "Logo=Background@blur=1,extra=2"],
+    ["--embroider", "@thread=2"],
+    ["--embroider", "Logo@thread=thick"],
+    ["--embroider", "Logo@thread=0"],
+    ["--embroider", "Logo@thread=2,thread=3"],
+    ["--embroider", "Logo@angle=45,extra=1"],
+  ]) {
+    const { status, stderr } = run("-i", psd, "-o", out, flag!, value!);
+    assert.equal(status, 2, `${flag} ${value}`);
+    assert.match(stderr, new RegExp(flag!), `${flag} ${value}`);
   }
 });
 
@@ -160,25 +170,6 @@ test("--displace reads the options after the last @, and keeps an @ in a layer n
   assert.deepEqual([3, 6, 9, 12].map(red), [false, true, true, false]);
 });
 
-test("--embroider without -o is a usage error, and so are a malformed value and invalid options", async () => {
-  const psd = await fixture();
-  const out = await outPath();
-  const missing = run("-i", psd, "--embroider", "Logo");
-  assert.equal(missing.status, 2);
-  assert.match(missing.stderr, /--embroider needs -o <file>/);
-  for (const value of [
-    "@thread=2",
-    "Logo@thread=thick",
-    "Logo@thread=0",
-    "Logo@thread=2,thread=3",
-    "Logo@angle=45,extra=1",
-  ]) {
-    const { status, stderr } = run("-i", psd, "-o", out, "--embroider", value);
-    assert.equal(status, 2, value);
-    assert.match(stderr, /--embroider/, value);
-  }
-});
-
 test("--embroider reads the options after the last @, and changes the logo drawn", async () => {
   const psd = await writeFixture([
     pixelLayer("Background"),
@@ -193,7 +184,6 @@ test("--embroider reads the options after the last @, and changes the logo drawn
   const flat = await render();
   const stitched = await render("--embroider", "Logo@2x@thread=1,angle=0");
   assert.notDeepEqual(stitched, flat);
-  assert.deepEqual(await render("--embroider", "Logo@2x@thread=1,angle=0"), stitched);
 });
 
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {

@@ -2,7 +2,8 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
-import { NUMBER, parseItems, parsePlacedSource } from "./placement.ts";
+import { parsePlacedSource, splitOptions } from "./placement.ts";
+import type { NumberBound } from "./placement.ts";
 import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { walkLayers } from "./psd/selector.ts";
@@ -104,32 +105,18 @@ function splitAssignment(spec: string, flag: string, syntax: string): [string, s
   return [spec.slice(0, at), spec.slice(at + 1)];
 }
 
-/**
- * Splits the options off a value: the text after the last `@` when it starts with one of `keys`
- * and `=` (a layer name may hold an `@`), read as numbers. `fail` builds the error.
- */
-function splitOptions<K extends string>(
+/** `splitOptions` with its errors as usage errors. */
+function splitFlagOptions<K extends string>(
   value: string,
-  keys: readonly K[],
   flag: string,
   syntax: string,
-): { head: string; options: Partial<Record<K, number>>; fail: (why: string) => UsageError } {
-  const at = value.lastIndexOf("@");
-  const suffix = value.slice(at + 1);
-  const fail = (why: string) =>
-    new UsageError(`Invalid ${flag} options "@${suffix}": ${why}. Expected ${syntax}`);
-  const options: Partial<Record<K, number>> = {};
-  if (at < 0 || !new RegExp(`^(${keys.join("|")})=`, "i").test(suffix)) {
-    return { head: value, options, fail };
+  bounds: Record<K, NumberBound>,
+) {
+  try {
+    return splitOptions(value, flag, syntax, bounds);
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
   }
-  const items = parseItems(suffix.split(","), keys, fail);
-  for (const name of keys) {
-    const text = items[name];
-    if (text === undefined) continue;
-    if (!NUMBER.test(text)) throw fail(`${name}= takes a number`);
-    options[name] = Number(text);
-  }
-  return { head: value.slice(0, at), options, fail };
 }
 
 /** Splits a `--displace` value. */
@@ -139,28 +126,20 @@ function parseDisplace(spec: string): {
   scale?: number;
   blur?: number;
 } {
-  const [selector, value] = splitAssignment(spec, "--displace", DISPLACE_SYNTAX);
-  const { head, options, fail } = splitOptions(
-    value,
-    ["scale", "blur"],
-    "--displace",
-    DISPLACE_SYNTAX,
-  );
-  if ((options.blur ?? 0) < 0) throw fail("blur= must be 0 or more");
-  if (head === "") throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
-  return { selector, source: head, ...options };
+  const { head, options } = splitFlagOptions(spec, "--displace", DISPLACE_SYNTAX, {
+    scale: {},
+    blur: { min: 0 },
+  });
+  const [selector, source] = splitAssignment(head, "--displace", DISPLACE_SYNTAX);
+  return { selector, source, ...options };
 }
 
 /** Splits a `--embroider` value. */
 function parseEmbroider(spec: string): { selector: string; thread?: number; angle?: number } {
-  const { head, options, fail } = splitOptions(
-    spec,
-    ["thread", "angle"],
-    "--embroider",
-    EMBROIDER_SYNTAX,
-  );
-  if (head === "") throw new UsageError(`--embroider takes ${EMBROIDER_SYNTAX}, got "${spec}"`);
-  if (options.thread !== undefined && !(options.thread > 0)) throw fail("thread= must be above 0");
+  const { head, options } = splitFlagOptions(spec, "--embroider", EMBROIDER_SYNTAX, {
+    thread: { min: 0, strict: true },
+    angle: {},
+  });
   return { selector: head, ...options };
 }
 

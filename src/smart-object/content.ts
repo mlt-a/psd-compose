@@ -4,6 +4,7 @@ import { parsePsd } from "../psd/read.ts";
 import type { PsdDocument, SmartObjectInfo } from "../psd/model.ts";
 import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
+import { unpremultiply } from "./draw.ts";
 import type { Pyramid } from "../raster/sample.ts";
 
 /** Composes an embedded document. Passed in so that this module does not import the compositor. */
@@ -31,6 +32,24 @@ export function contentOf(doc: PsdDocument, smart: SmartObjectInfo, render: Docu
     sources.set(smart.sourceId, entry);
   }
   return entry.content;
+}
+
+/** The content of a smart object as straight RGBA, at its own size. */
+export function contentRaster(
+  doc: PsdDocument,
+  smart: SmartObjectInfo,
+  render: DocumentRenderer,
+): Raster {
+  const decoded = decodedImage(doc, smart.sourceId);
+  if (decoded) return decoded;
+  try {
+    const content = contentOf(doc, smart, render);
+    if ("reason" in content) throw new Error(`Cannot read the content: ${content.reason}`);
+    const { width, height, data } = content.pyramid.levels[0]!;
+    return { width, height, data: unpremultiply(data) };
+  } finally {
+    releaseContent(doc, smart);
+  }
 }
 
 /** Called once a layer is rendered: its pyramid is large, and the layer render is memoized. */

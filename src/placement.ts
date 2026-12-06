@@ -40,6 +40,49 @@ export function parseItems<K extends string>(
   return found;
 }
 
+/** What an option takes: a number of at least `min`, above it when `strict`. */
+export interface NumberBound {
+  min?: number;
+  strict?: boolean;
+}
+
+/**
+ * Splits the options off a `--flag` value: the text after the last `@` when it starts with one of
+ * the keys and `=` (a layer name may hold an `@`), read as numbers within their bounds. The rest
+ * is the head, which may not be empty.
+ */
+export function splitOptions<K extends string>(
+  value: string,
+  flag: string,
+  syntax: string,
+  bounds: Record<K, NumberBound>,
+): { head: string; options: Partial<Record<K, number>> } {
+  const keys = Object.keys(bounds) as K[];
+  const at = value.lastIndexOf("@");
+  const suffix = value.slice(at + 1);
+  const options: Partial<Record<K, number>> = {};
+  const eq = suffix.indexOf("=");
+  const isOptions = at >= 0 && eq > 0 && keys.includes(suffix.slice(0, eq).toLowerCase() as K);
+  const head = isOptions ? value.slice(0, at) : value;
+  if (head === "") throw new Error(`${flag} takes ${syntax}, got "${value}"`);
+  if (!isOptions) return { head, options };
+  const fail = (why: string) =>
+    new Error(`Invalid ${flag} options "@${suffix}": ${why}. Expected ${syntax}`);
+  const items = parseItems(suffix.split(","), keys, fail);
+  for (const name of keys) {
+    const text = items[name];
+    if (text === undefined) continue;
+    if (!NUMBER.test(text)) throw fail(`${name}= takes a number`);
+    const number = Number(text);
+    const { min, strict } = bounds[name];
+    if (min !== undefined && (strict ? !(number > min) : number < min)) {
+      throw fail(`${name}= must be ${strict ? `above ${min}` : `${min} or more`}`);
+    }
+    options[name] = number;
+  }
+  return { head, options };
+}
+
 /**
  * Splits a `--replace` value into its source and its placement suffix, `@<x>,<y>,w=<width>`
  * with an optional `bg=#rrggbb`, `w=` and `bg=` in any order. `w=` is required: nothing else

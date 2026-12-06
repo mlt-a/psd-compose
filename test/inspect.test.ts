@@ -123,3 +123,18 @@ test("a vector mask the compositor approximates is reported as a warning", async
     ],
   );
 });
+
+test("warnings on same-named smart objects name their selectors", async () => {
+  const path = await writeFixture(
+    [
+      smartObjectLayer("Cup", { sourceId: guid(8), warpStyle: "wave", x: 0 }),
+      smartObjectLayer("Cup", { sourceId: guid(8), warpStyle: "wave", x: 20 }),
+    ],
+    [linkedFile(guid(8), "a.png")],
+  );
+  const doc = await readPsdFile(path, { pixels: false });
+  assert.deepEqual(
+    doc.warnings.map(({ message }) => message),
+    ['stored pixels: wave warp on "Cup#1"', 'stored pixels: wave warp on "Cup#2"'],
+  );
+});

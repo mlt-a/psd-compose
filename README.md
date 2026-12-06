@@ -114,7 +114,7 @@ Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover
 
 ### Warnings
 
-Each warning has a `code` (its category), a `level`, a `feature` and, when it is about a layer, a `layerId`. Its `message` reads `<level>: <feature> on "<layer>" (<detail>)`.
+Each warning has a `code` (its category), a `level`, a `feature` and, when it is about a layer, a `layerId`. Its `message` reads `<level>: <feature> on "<layer>" (<detail>)`, where `<layer>` is the selector of a smart object, else the layer name.
 
 | Level         | Meaning                                                                                                   |
 | ------------- | --------------------------------------------------------------------------------------------------------- |

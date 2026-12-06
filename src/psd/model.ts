@@ -103,10 +103,10 @@ export function createWarning(
   code: string,
   level: WarningLevel,
   feature: string,
-  layer?: { id: number; name: string },
+  layer?: { id: number; name: string; selector?: string },
   detail?: string,
 ): Warning {
-  const on = layer ? ` on "${layer.name}"` : "";
+  const on = layer ? ` on "${layer.selector ?? layer.name}"` : "";
   const message = `${LEVEL_LABELS[level]}: ${feature}${on}${detail ? ` (${detail})` : ""}`;
   return { code, level, feature, ...(layer && { layerId: layer.id }), message };
 }

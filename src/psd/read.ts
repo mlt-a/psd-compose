@@ -187,7 +187,7 @@ async function decodeImageContents(
           level,
           feature,
           layerId: owner.id,
-          message: `embedded in "${owner.name}": ${message}`,
+          message: `embedded in "${owner.selector ?? owner.name}": ${message}`,
         }));
       }
       if (format !== "png" && format !== "jpeg") return [];
@@ -224,9 +224,16 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
     if (layer.id !== undefined && layer.id > maxId) maxId = layer.id;
   });
   let nextId = maxId + 1;
-  const layers = normalize(raw.children ?? [], warnings, () => nextId++);
+  const noted: Noted[] = [];
+  const layers = normalize(raw.children ?? [], noted, () => nextId++);
 
   assignSelectors(layers);
+  // Messages name the selector, which exists only now.
+  const byId = new Map<number, Layer>();
+  walkLayers(layers, (layer) => byId.set(layer.id, layer));
+  for (const { code, level, feature, layerId } of noted) {
+    warnings.push(createWarning(code, level, feature, byId.get(layerId)));
+  }
   markSharedSources(layers);
   const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
   linkPreview(doc, raw.imageData);
@@ -236,29 +243,37 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
   return doc;
 }
 
-/** Pushes a warning about the layer `{ id, name }`. */
+/** A warning about a layer, whose message waits for the layer's selector. */
+interface Noted {
+  code: string;
+  level: WarningLevel;
+  feature: string;
+  layerId: number;
+}
+
+/** Notes a warning about the layer `{ id }`. */
 function warn(
-  warnings: Warning[],
+  noted: Noted[],
   code: string,
   level: WarningLevel,
   feature: string,
-  layer: { id: number; name: string },
+  layer: { id: number },
 ): void {
-  warnings.push(createWarning(code, level, feature, layer));
+  noted.push({ code, level, feature, layerId: layer.id });
 }
 
-function normalize(agLayers: AgLayer[], warnings: Warning[], newId: () => number): Layer[] {
+function normalize(agLayers: AgLayer[], warnings: Noted[], newId: () => number): Layer[] {
   // ag-psd lists layers bottom to top, the layers panel top to bottom.
   return agLayers.toReversed().map((ag) => normalizeLayer(ag, warnings, newId));
 }
 
-function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): Layer {
+function normalizeLayer(ag: AgLayer, warnings: Noted[], newId: () => number): Layer {
   const id = ag.id ?? newId();
   const name = ag.name ?? "";
   const kind = kindOf(ag);
   const bounds = boundsOf(ag);
   const maskBounds = ag.mask && boundsOf(ag.mask);
-  const at = { id, name };
+  const at = { id };
   const fill = ag.vectorFill;
   if (fill && fill.type !== "color") {
     warn(warnings, "fill", "unsupported", `${fill.type} fill`, at);
@@ -326,8 +341,8 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
 function warnVectorMask(
   vector: NonNullable<AgLayer["vectorMask"]>,
   mask: AgLayer["mask"],
-  at: { id: number; name: string },
-  warnings: Warning[],
+  at: { id: number },
+  warnings: Noted[],
 ): void {
   const causes = [
     vector.paths.some((p) => !p.open && p.fillRule === "even-odd") && "even-odd fill rule",
@@ -342,16 +357,18 @@ function warnVectorMask(
 
 /** The overlay needs its tile in the document's pattern library, at scale 1 and angle 0. */
 function warnPatternOverlays(doc: PsdDocument, warnings: Warning[]): void {
+  const report = (level: WarningLevel, feature: string, layer: Layer) =>
+    warnings.push(createWarning("effect", level, feature, layer));
   walkLayers(doc.layers, (layer) => {
     const overlay = patternOverlayData(layer);
     if (!overlay) return;
     // The overlay is painted on a layer's own pixels: a group has none.
     if (layer.children) {
-      warn(warnings, "effect", "unsupported", "pattern overlay of a group", layer);
+      report("unsupported", "pattern overlay of a group", layer);
     } else if (!overlay.pattern || !patternTile(doc, overlay.pattern.id)) {
-      warn(warnings, "effect", "unsupported", "pattern overlay without its pattern", layer);
+      report("unsupported", "pattern overlay without its pattern", layer);
     } else if ((overlay.scale ?? 1) !== 1 || (overlay.angle ?? 0) !== 0) {
-      warn(warnings, "effect", "approximate", "pattern overlay scale or angle", layer);
+      report("approximate", "pattern overlay scale or angle", layer);
     }
   });
 }
@@ -426,7 +443,7 @@ function smartObjectOf(placed: PlacedLayer): SmartObjectInfo {
  * A smart object the engine cannot recompute keeps its stored pixels: each reason is a warning.
  * Otherwise, the warnings name what the render approximates.
  */
-function warnSmartObject(layer: Layer, ag: AgLayer, warnings: Warning[]): void {
+function warnSmartObject(layer: Layer, ag: AgLayer, warnings: Noted[]): void {
   const issues = renderIssues(layer);
   for (const { code, feature } of issues) warn(warnings, code, "stored", feature, layer);
   if (issues.length > 0) return;

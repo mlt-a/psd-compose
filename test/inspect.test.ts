@@ -78,10 +78,10 @@ test("an unsupported warp is reported as a warning, not dropped", async () => {
   const doc = await readPsdFile(path, { pixels: false });
   const [wavy] = smartObjects(doc);
   assert.deepEqual(
-    doc.warnings.map(({ code, layerId }) => ({ code, layerId })),
-    [{ code: "warp", layerId: wavy?.id }],
+    doc.warnings.map(({ code, level, feature, layerId }) => ({ code, level, feature, layerId })),
+    [{ code: "warp", level: "stored", feature: "wave warp", layerId: wavy?.id }],
   );
-  assert.match(formatInspect(doc), /unsupported: wave warp on "Wavy"/);
+  assert.match(formatInspect(doc), /stored pixels: wave warp on "Wavy"/);
 });
 
 test("smart objects inside groups are found and listed in panel order", async () => {

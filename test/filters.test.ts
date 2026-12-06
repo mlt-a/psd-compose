@@ -202,6 +202,29 @@ test("the perspective warp reports the area its quads leave out, and only then",
   assert.ok(!(await warned(tiled)).includes(message));
 });
 
+test("a perspective warp with malformed quads is reported at read time as stored pixels", async () => {
+  const vertices = grid([0, 8, 16], [0, 8, 16]);
+  // A quad needs four corners: this one has three.
+  const quads = [[0, 1, 4]];
+  const filter = filterOf("perspective warp", { quads, vertices, warpedVertices: vertices });
+  const layer = smartObjectLayer("Logo", { sourceId: "00000000-0000-4000-8000-000000000001" });
+  layer.placedLayer!.filter = {
+    enabled: true,
+    validAtPosition: true,
+    maskEnabled: false,
+    maskLinked: true,
+    maskExtendWithWhite: false,
+    list: [filter],
+  };
+  const doc = await readPsdFile(await writeFixture([layer]), { pixels: false });
+  const [smart] = doc.layers;
+  assert.equal(unrenderable(smart!), "the perspective warp has no usable quads");
+  assert.deepEqual(
+    doc.warnings.map(({ code, level, layerId }) => ({ code, level, layerId })),
+    [{ code: "filter", level: "stored", layerId: smart!.id }],
+  );
+});
+
 test("a displace filter without its map is reported, and a filter mask is said to be ignored", async () => {
   const displace = filterOf("displace", {
     horizontalScale: 10,
@@ -211,7 +234,9 @@ test("a displace filter without its map is reported, and a filter mask is said t
     displacementFile: { signature: "8BIM", path: "C:\\nowhere\\map.psd" },
   });
   const warnings = await warningsOf([displace]);
-  assert.ok(warnings.some((m) => m.startsWith('unsupported: displace filter on "Logo"')));
+  assert.ok(
+    warnings.some((m) => m.startsWith('stored pixels: displace filter without its map on "Logo"')),
+  );
   assert.ok(!warnings.some((m) => m.includes("filter mask")));
 
   const blur = filterOf("gaussian blur", { radius: { value: 2, units: "Pixels" } });

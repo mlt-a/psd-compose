@@ -1,7 +1,6 @@
 import type { Filter } from "ag-psd";
 import type { Bounds, Layer } from "../psd/model.ts";
 import { displacementMap, placedData } from "../psd/pixels.ts";
-import { SUPPORTED_FILTERS } from "../psd/read.ts";
 import { gaussianBlur } from "../raster/blur.ts";
 import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
@@ -26,18 +25,48 @@ export function hasFilters(layer: Layer): boolean {
   return enabledFilters(layer).length > 0;
 }
 
-/** Why a filter of the layer cannot be applied, or `undefined`. */
-export function unfilterable(layer: Layer): string | undefined {
+/** Smart filters drawn from the content. A layer with any other filter keeps its stored pixels. */
+export const RENDERED_FILTERS = new Set(["gaussian blur", "perspective warp", "displace"]);
+
+/** Something that stops a smart object from being recomputed: its stored pixels are drawn. */
+export interface RenderIssue {
+  code: "warp" | "filter";
+  /** Named in the warning. */
+  feature: string;
+  /** Given when a replacement is refused. */
+  reason: string;
+}
+
+/**
+ * The filters of the layer that cannot be applied, as the file describes them. The displacement
+ * map is loaded later, from another file: `missingDisplacementMap` checks it.
+ */
+export function unfilterable(layer: Layer): RenderIssue[] {
+  const issues: RenderIssue[] = [];
   for (const filter of enabledFilters(layer)) {
-    if (!SUPPORTED_FILTERS.has(filter.type)) return `${filter.type} smart filter is not rendered`;
-    if (filter.type === "perspective warp" && !quadsOf(filter.filter)) {
-      return "the perspective warp has no usable quads";
-    }
-    if (filter.type === "displace" && !displacementMap(layer)) {
-      return "the displacement map is not available";
+    if (!RENDERED_FILTERS.has(filter.type)) {
+      const feature = `${filter.type} smart filter`;
+      issues.push({ code: "filter", feature, reason: `${feature} is not rendered` });
+    } else if (filter.type === "perspective warp" && !quadsOf(filter.filter)) {
+      issues.push({
+        code: "filter",
+        feature: "perspective warp without usable quads",
+        reason: "the perspective warp has no usable quads",
+      });
     }
   }
-  return undefined;
+  return issues;
+}
+
+export const NO_DISPLACEMENT_MAP: RenderIssue = {
+  code: "filter",
+  feature: "displace filter without its map",
+  reason: "the displacement map is not available",
+};
+
+export function missingDisplacementMap(layer: Layer): RenderIssue | undefined {
+  const displaces = enabledFilters(layer).some((filter) => filter.type === "displace");
+  return displaces && !displacementMap(layer) ? NO_DISPLACEMENT_MAP : undefined;
 }
 
 /** How far a displacement can move a pixel: a map value of 0 or 255 moves it by 128 * scale / 100. */

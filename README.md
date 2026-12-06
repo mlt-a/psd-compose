@@ -95,6 +95,37 @@ The intended loop for an agent:
 | Text layers                                                                 | Not supported: stored pixels used, with a warning                   |
 | CMYK, Lab, 16 and 32-bit documents                                          | Not supported: warning                                              |
 
+### Warnings
+
+Each warning has a `code` (its category), a `level`, a `feature` and, when it is about a layer, a `layerId`. Its `message` reads `<level>: <feature> on "<layer>" (<detail>)`.
+
+| Level         | Meaning                                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `unsupported` | Ignored: the render is wrong where it shows.                                                              |
+| `stored`      | Drawn from the pixels Photoshop stored: right as it stands, but such a smart object cannot be replaced.  |
+| `approximate` | Drawn, close to Photoshop but not the same.                                                               |
+| `notice`      | Not about rendering, for example a covering layer.                                                        |
+
+| Code           | About                                                                         |
+| -------------- | ----------------------------------------------------------------------------- |
+| `color-mode`   | A document that is not RGB                                                    |
+| `bit-depth`    | A document that is not 8 bits per channel                                     |
+| `blend-mode`   | Dissolve (approximate) and unknown modes                                      |
+| `fill`         | Gradient and pattern fills                                                    |
+| `adjustment`   | Vibrance (approximate) and adjustments other than curves                      |
+| `effect`       | Layer effects other than pattern overlay, and pattern overlay limits          |
+| `mask`         | Pixel mask feather (approximate)                                              |
+| `vector-mask`  | Even-odd fill, open paths, density and feather of vector masks                |
+| `text`         | Text layers (stored)                                                          |
+| `warp`         | Preset and cylinder warps, unusable meshes (stored), quilt slices             |
+| `filter`       | Smart filters: unknown ones, unusable quads, a missing displacement map (stored), filter masks and displace options (approximate) |
+| `smart-object` | A smart object content that cannot be read (stored)                           |
+| `embedded`     | A warning from a PSD embedded in a smart object, with its own level           |
+| `source`       | What a replacement source loses, for example SVG text                         |
+| `cover`        | A top layer that hides the document (notice)                                  |
+
+`calque verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
+
 Colors are blended in the encoded sRGB space, as Photoshop does, in 8 bits. Fonts: SVG text is not drawn (system fonts are off so that a render does not depend on the machine): convert text to paths.
 
 ## Fidelity
@@ -109,7 +140,7 @@ The measure is a PSNR in dB, with the maximum error beside it. The headline figu
 Two limits to know:
 
 - The document oracle only works for files whose stored preview shows the mock-up. Many mock-ups store a preview of their instruction layer, or a blank page: `verify` says so and compares nothing.
-- Features marked "approximated" in the table can pass or fail the bar. `verify` lists the missing features of each file.
+- Features marked "approximated" in the table can pass or fail the bar. `verify` lists the unsupported and approximate features of each file.
 
 ## Development
 

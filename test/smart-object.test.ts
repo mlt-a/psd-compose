@@ -165,5 +165,5 @@ test("unreadable content falls back to the stored pixels with a warning", async 
   );
   const warnings = doc.warnings.filter((w) => w.code === "smart-object");
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0]!.message, /stored pixels used/);
+  assert.equal(warnings[0]!.level, "stored");
 });

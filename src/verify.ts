@@ -21,8 +21,8 @@ export interface DocumentVerification {
   maxError: number;
   /** Pixels compared: those where the render or the preview is not fully transparent. */
   pixels: number;
-  /** Features the compositor does not render, with the number of layers that use each. */
-  missing: { feature: string; count: number }[];
+  /** Features the compositor ignores or approximates, with the number of layers that use each. */
+  missing: { level: "unsupported" | "approximate"; feature: string; count: number }[];
 }
 
 /**
@@ -202,16 +202,17 @@ export function coveringLayer(doc: PsdDocument): string | undefined {
   return top.name;
 }
 
-/** Warnings name the layer after the feature: `unsupported: curves adjustment on "Name"`. */
-function missingFeatures(warnings: Warning[]): { feature: string; count: number }[] {
-  const counts = new Map<string, number>();
-  for (const { message } of warnings) {
-    // Text layers are drawn from their stored pixels: nothing is missing.
-    if (message.endsWith("(stored pixels used)")) continue;
-    const feature = message.replace(/ on ".*"$/, "").replace(/ layer ".*?"/, " layer");
-    counts.set(feature, (counts.get(feature) ?? 0) + 1);
+/** Features drawn wrong or approximately. Stored pixels are Photoshop's own render: not missing. */
+function missingFeatures(warnings: Warning[]): DocumentVerification["missing"] {
+  const counts = new Map<string, DocumentVerification["missing"][number]>();
+  for (const { level, feature } of warnings) {
+    if (level !== "unsupported" && level !== "approximate") continue;
+    const key = `${level}: ${feature}`;
+    const entry = counts.get(key) ?? { level, feature, count: 0 };
+    entry.count++;
+    counts.set(key, entry);
   }
-  return [...counts].map(([feature, count]) => ({ feature, count }));
+  return [...counts.values()];
 }
 
 export type Placement = "mesh" | "perspective" | "plain";

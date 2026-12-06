@@ -1,6 +1,7 @@
 import { renderDocument } from "./composite/compose.ts";
 import { rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
+import { createWarning } from "./psd/model.ts";
 import type { PsdDocument } from "./psd/model.ts";
 import { linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -78,12 +79,8 @@ export class Document {
           (w.code === "smart-object" || w.code === "embedded")
         ),
     );
-    for (const message of warnings) {
-      this.psd.warnings.push({
-        code: "source",
-        layerId: layer.id,
-        message: `${message} on "${layer.name}"`,
-      });
+    for (const { level, feature, detail } of warnings) {
+      this.psd.warnings.push(createWarning("source", level, feature, layer, detail));
     }
     this.#raster = undefined;
     const replacement = {

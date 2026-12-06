@@ -55,7 +55,7 @@ export function applyMask(plane: MaskPlane, y: number, row: Float32Array, xa: nu
 }
 
 // Photoshop's feather is a gaussian blur. Three box blurs approximate it. The radius-to-sigma
-// ratio is an estimate: the corpus is the judge.
+// ratio is an estimate: the corpus is the judge, and the reader warns that it is approximate.
 function feather(plane: MaskPlane, radius: number): MaskPlane {
   const sigma = radius / 2;
   const r = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2));

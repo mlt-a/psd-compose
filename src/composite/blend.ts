@@ -102,6 +102,14 @@ const NON_SEPARABLE: Partial<Record<BlendMode, BlendFn>> = {
   },
 };
 
+/** Modes the compositor draws. Dissolve is drawn as normal. */
+export const RENDERED_BLEND_MODES = new Set<string>([
+  "normal",
+  "pass through",
+  ...Object.keys(SEPARABLE),
+  ...Object.keys(NON_SEPARABLE),
+]);
+
 const separableFns = new Map<BlendMode, BlendFn>();
 
 /** The blend function of a mode. `undefined` means plain source-over (normal, pass through). */

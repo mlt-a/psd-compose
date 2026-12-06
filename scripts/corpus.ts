@@ -70,7 +70,9 @@ for await (const file of psdFiles(root)) {
       : result.psnrQuarter === null
         ? "inf"
         : result.psnrQuarter.toFixed(1);
-    const missing = result.missing.map(({ feature, count }) => `${feature} x${count}`).join("; ");
+    const missing = result.missing
+      .map(({ level, feature, count }) => `${level}: ${feature} x${count}`)
+      .join("; ");
     const oracle = result.caveat ?? (result.available ? "ok" : "no preview");
     if (result.missing.length === 0 && result.available && !result.caveat) {
       clean++;

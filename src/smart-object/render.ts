@@ -4,13 +4,20 @@ import type { Pyramid } from "../raster/sample.ts";
 import { contentOf, releaseContent } from "./content.ts";
 import { drawLattices, marginBounds } from "./draw.ts";
 import type { SmartObjectPixels } from "./draw.ts";
-import { applyFilters, filterMargin, hasFilters, unfilterable } from "./filters.ts";
+import {
+  applyFilters,
+  filterMargin,
+  hasFilters,
+  missingDisplacementMap,
+  unfilterable,
+} from "./filters.ts";
+import type { RenderIssue } from "./filters.ts";
 import { homography, project, rectCorners } from "./homography.ts";
 import { hullOf, identityGrid, isIdentity, meshGridOf, tessellate } from "./mesh.ts";
 import type { MeshGrid } from "./mesh.ts";
 import type { DocumentRenderer } from "./content.ts";
 
-export type { SmartObjectPixels };
+export type { RenderIssue, SmartObjectPixels };
 
 export type SmartObjectRender = { pixels: SmartObjectPixels } | { reason: string };
 
@@ -27,20 +34,41 @@ const OFF_HORIZON: readonly [number, number] = [NaN, NaN];
 
 const renders = new WeakMap<Layer, SmartObjectRender>();
 
+/** Warp styles drawn from the content. Other styles keep their stored pixels. */
+export const RENDERED_WARPS = new Set(["none", "custom"]);
+
+/**
+ * What stops the layer from being recomputed from its content, as the file describes it. The
+ * reader warns about each one.
+ */
+export function renderIssues(layer: Layer): RenderIssue[] {
+  const smart = layer.smartObject;
+  if (!smart) return [];
+  const { style } = smart.warp;
+  const issues: RenderIssue[] = [];
+  if (!RENDERED_WARPS.has(style)) {
+    issues.push({
+      code: "warp",
+      feature: `${style} warp`,
+      reason: `${style} warp is not rendered`,
+    });
+  } else if (style === "custom" && !meshGridOf(placedData(layer)?.warp)) {
+    issues.push({
+      code: "warp",
+      feature: "custom warp without a usable mesh",
+      reason: "the warp mesh is not usable",
+    });
+  }
+  return [...issues, ...unfilterable(layer)];
+}
+
 /**
  * Why the layer cannot be recomputed from its content, or `undefined` when it can. Its stored
  * pixels stay the better source in that case.
  */
 export function unrenderable(layer: Layer): string | undefined {
-  const smart = layer.smartObject;
-  if (!smart) return "not a smart object";
-  if (smart.warp.style !== "none" && smart.warp.style !== "custom") {
-    return `${smart.warp.style} warp is not rendered`;
-  }
-  if (smart.warp.style === "custom" && !meshGridOf(placedData(layer)?.warp)) {
-    return "the warp mesh is not usable";
-  }
-  return unfilterable(layer);
+  if (!layer.smartObject) return "not a smart object";
+  return (renderIssues(layer)[0] ?? missingDisplacementMap(layer))?.reason;
 }
 
 /**

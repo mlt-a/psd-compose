@@ -5,6 +5,12 @@ import type { Layer } from "../psd/model.ts";
 /** Adjusts the colors of `row[xa..xb)` (straight RGBA floats) in place. Alpha is untouched. */
 export type RowAdjustment = (row: Float32Array, xa: number, xb: number) => void;
 
+/** Adjustments the compositor draws. Vibrance is not documented: it is approximated. */
+export const RENDERED_ADJUSTMENTS: Record<string, "exact" | "approximate"> = {
+  curves: "exact",
+  vibrance: "approximate",
+};
+
 /** `undefined` when the layer is not an adjustment layer the compositor knows. */
 export function adjustmentOf(layer: Layer): RowAdjustment | undefined {
   const data = adjustmentData(layer);
@@ -98,7 +104,7 @@ function splineSecondDerivatives(xs: number[], ys: number[]): number[] {
  * so dull colors move most. Skin tones (orange hues) get half the gain. A negative vibrance
  * weights by the saturation instead, so vivid colors drop first. The separate saturation
  * control is a plain gain of `saturation / 100`. No oracle covers it: the three corpus files
- * that use it hide behind a "Delete this layer" cover.
+ * that use it hide behind a "Delete this layer" cover. The reader warns that it is approximate.
  */
 function vibrance(amount: number, saturation: number): RowAdjustment {
   return (row, xa, xb) => {

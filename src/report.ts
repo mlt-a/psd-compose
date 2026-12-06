@@ -39,6 +39,8 @@ export function coverWarning(doc: PsdDocument): Warning | undefined {
   if (!name) return undefined;
   return {
     code: "cover",
+    level: "notice",
+    feature: "covering layer",
     message: `covering layer "${name}" hides the document: hide it with --hide`,
   };
 }
@@ -208,8 +210,10 @@ export function formatVerify(
     if (result.caveat) lines.push(`Caveat: ${result.caveat}`);
   }
   if (result.missing.length > 0) {
-    lines.push("Not rendered:");
-    for (const { feature, count } of result.missing) lines.push(`  ${feature} (${count})`);
+    lines.push("Not rendered or approximated:");
+    for (const { level, feature, count } of result.missing) {
+      lines.push(`  ${level}: ${feature} (${count})`);
+    }
   }
   if (layers.length > 0) {
     lines.push("Smart objects, recomputed from their content vs the stored pixels:");

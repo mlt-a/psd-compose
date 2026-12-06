@@ -70,12 +70,47 @@ export interface Layer {
   children?: Layer[];
 }
 
+/**
+ * - `unsupported`: ignored, so the render is wrong where it shows.
+ * - `stored`: drawn from the pixels Photoshop stored. Right as it stands, but a smart object in
+ *   that case cannot be replaced.
+ * - `approximate`: drawn, close to Photoshop but not the same.
+ * - `notice`: not about rendering, for example a layer that hides the rest.
+ */
+export type WarningLevel = "unsupported" | "stored" | "approximate" | "notice";
+
 export interface Warning {
   /** Stable machine-readable category, for example `fill` or `warp`. */
   code: string;
+  level: WarningLevel;
+  /** What the warning is about, without the layer: `cylinder warp`, `dropShadow`. */
+  feature: string;
   /** The layer the warning is about, when there is one. */
   layerId?: number;
   message: string;
+}
+
+const LEVEL_LABELS: Record<WarningLevel, string> = {
+  unsupported: "unsupported",
+  stored: "stored pixels",
+  approximate: "approximate",
+  notice: "notice",
+};
+
+/**
+ * Builds a warning, so that every message reads `<level>: <feature> on "<layer>" (<detail>)`.
+ * The cover warning of `src/report.ts` is the one built by hand.
+ */
+export function createWarning(
+  code: string,
+  level: WarningLevel,
+  feature: string,
+  layer?: { id: number; name: string },
+  detail?: string,
+): Warning {
+  const on = layer ? ` on "${layer.name}"` : "";
+  const message = `${LEVEL_LABELS[level]}: ${feature}${on}${detail ? ` (${detail})` : ""}`;
+  return { code, level, feature, ...(layer && { layerId: layer.id }), message };
 }
 
 export interface PsdDocument {

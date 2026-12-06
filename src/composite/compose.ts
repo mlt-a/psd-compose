@@ -1,5 +1,6 @@
 import type { BlendMode, PixelData } from "ag-psd";
 import { layerImage, previewImage } from "../psd/pixels.ts";
+import { createWarning } from "../psd/model.ts";
 import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
 import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
@@ -187,14 +188,23 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
   });
 }
 
-/** The recomputed pixels of a smart object, or `undefined` to draw its stored pixels. */
+/**
+ * The recomputed pixels of a smart object, or `undefined` to draw its stored pixels. The reader
+ * already warned about an unrenderable layer; a content that fails here is warned about now.
+ */
 function smartObjectPixels(ctx: Context, layer: Layer) {
   if (ctx.storedPixels || unrenderable(layer)) return undefined;
   const render = renderSmartObject(ctx.doc, layer, renderDocument);
   if ("pixels" in render) return render.pixels;
-  const message = `unsupported: smart object content on "${layer.name}" (${render.reason}, stored pixels used)`;
-  if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === message)) {
-    ctx.doc.warnings.push({ code: "smart-object", layerId: layer.id, message });
+  const warning = createWarning(
+    "smart-object",
+    "stored",
+    "smart object content",
+    layer,
+    render.reason,
+  );
+  if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === warning.message)) {
+    ctx.doc.warnings.push(warning);
   }
   return undefined;
 }

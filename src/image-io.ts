@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { CreateRaw } from "sharp";
+import type { WarningLevel } from "./psd/model.ts";
 import type { Raster } from "./raster/buffer.ts";
 
 function rawImage(raster: Raster, width?: number) {
@@ -55,9 +56,16 @@ export type Fit = "contain" | "cover" | "stretch";
 
 const SHARP_FIT = { contain: "contain", cover: "cover", stretch: "fill" } as const;
 
+/** What the source loses when drawn. The caller names the layer. */
+export interface SourceWarning {
+  level: WarningLevel;
+  feature: string;
+  detail?: string;
+}
+
 export interface RasterizedSource {
   raster: Raster;
-  warnings: string[];
+  warnings: SourceWarning[];
 }
 
 /**
@@ -128,8 +136,8 @@ function drawSvg(text: string, width: number, height: number, fit: Fit) {
   }[fit];
   const target = Math.max(1, Math.round(natural.width * scale));
   const image = new Resvg(text, { font, fitTo: { mode: "width", value: target } }).render();
-  const warnings = /<text[\s>]/.test(text)
-    ? ["approximate: SVG text is not drawn, convert it to paths"]
+  const warnings: SourceWarning[] = /<text[\s>]/.test(text)
+    ? [{ level: "unsupported", feature: "SVG text", detail: "convert it to paths" }]
     : [];
   return {
     pixels: unpremultiply(image.pixels),

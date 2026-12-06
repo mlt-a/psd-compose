@@ -41,7 +41,7 @@ const SEPARABLE: Partial<Record<BlendMode, Channel>> = {
   divide: (b, s) => (s <= 0 ? 1 : Math.min(1, b / s)),
 };
 
-const lum = (r: number, g: number, b: number) => 0.3 * r + 0.59 * g + 0.11 * b;
+export const lum = (r: number, g: number, b: number) => 0.3 * r + 0.59 * g + 0.11 * b;
 const sat = (r: number, g: number, b: number) => Math.max(r, g, b) - Math.min(r, g, b);
 
 function clipColor(c: Float32Array): void {
@@ -56,7 +56,7 @@ function clipColor(c: Float32Array): void {
   }
 }
 
-function setLum(c: Float32Array, l: number, out: Float32Array): void {
+export function setLum(c: Float32Array, l: number, out: Float32Array): void {
   const d = l - lum(c[0]!, c[1]!, c[2]!);
   out[0] = c[0]! + d;
   out[1] = c[1]! + d;

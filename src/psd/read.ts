@@ -11,6 +11,7 @@ import { RENDERED_EFFECTS } from "../composite/effects.ts";
 import { NO_DISPLACEMENT_MAP } from "../smart-object/filters.ts";
 import type { PerspectiveWarp } from "../smart-object/filters.ts";
 import { renderIssues } from "../smart-object/render.ts";
+import { toSrgb } from "./color.ts";
 import { createWarning, layerLabel } from "./model.ts";
 import type {
   Bounds,
@@ -396,10 +397,11 @@ function enabledEffects(effects: LayerEffectsInfo | undefined): string[] {
 }
 
 function hex(color: Color): string {
-  if (!("r" in color)) return "unknown";
-  return `#${[color.r, color.g, color.b]
+  const rgb = toSrgb(color);
+  if (!rgb) return "unknown";
+  return `#${rgb
     .map((v) =>
-      Math.round(Math.min(255, Math.max(0, v)))
+      Math.round(v * 255)
         .toString(16)
         .padStart(2, "0"),
     )

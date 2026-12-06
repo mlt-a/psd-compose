@@ -1,5 +1,7 @@
 import type { AdjustmentLayer, CurvesAdjustmentChannel } from "ag-psd";
+import { toSrgb } from "../psd/color.ts";
 import { adjustmentData } from "../psd/pixels.ts";
+import { lum, setLum } from "./blend.ts";
 import type { Layer } from "../psd/model.ts";
 
 /** Adjusts the colors of `row[xa..xb)` (straight RGBA floats) in place. Alpha is untouched. */
@@ -7,15 +9,19 @@ export type RowAdjustment = (row: Float32Array, xa: number, xb: number) => void;
 
 type AdjustmentOfType<T extends AdjustmentLayer["type"]> = Extract<AdjustmentLayer, { type: T }>;
 
-/** Adjustments the compositor draws. Vibrance is not documented: it is approximated. */
+/** Adjustments the compositor draws. Vibrance and photo filter are not documented: they are approximated. */
 export const ADJUSTMENTS: {
-  [T in "curves" | "vibrance"]: {
+  [T in "curves" | "vibrance" | "photo filter"]: {
     level: "exact" | "approximate";
     build: (data: AdjustmentOfType<T>) => RowAdjustment;
   };
 } = {
   curves: { level: "exact", build: (d) => curves(d.channels, d.values) },
   vibrance: { level: "approximate", build: (d) => vibrance(d.vibrance ?? 0, d.saturation ?? 0) },
+  "photo filter": {
+    level: "approximate",
+    build: (d) => photoFilter(d.color && toSrgb(d.color), d.density ?? 0, !!d.preserveLuminosity),
+  },
 };
 
 /** `undefined` when the layer is not an adjustment layer the compositor knows. */
@@ -23,7 +29,34 @@ export function adjustmentOf(layer: Layer): RowAdjustment | undefined {
   const data = adjustmentData(layer);
   if (data?.type === "curves") return ADJUSTMENTS.curves.build(data);
   if (data?.type === "vibrance") return ADJUSTMENTS.vibrance.build(data);
+  if (data?.type === "photo filter") return ADJUSTMENTS["photo filter"].build(data);
   return undefined;
+}
+
+/**
+ * Mixes each pixel toward its product with the filter color, by density. With `preserveLuminosity`
+ * the result gets the luminance of the original pixel back. A color the reader cannot convert is
+ * a no-op.
+ */
+export function photoFilter(
+  filter: [number, number, number] | undefined,
+  density: number,
+  preserveLuminosity: boolean,
+): RowAdjustment {
+  const mixed = new Float32Array(3);
+  const kept = new Float32Array(3);
+  return (row, xa, xb) => {
+    if (!filter) return;
+    for (let x = xa; x < xb; x++) {
+      const i = x * 4;
+      for (let c = 0; c < 3; c++) {
+        const v = row[i + c]!;
+        mixed[c] = v + (v * filter[c]! - v) * density;
+      }
+      if (preserveLuminosity) setLum(mixed, lum(row[i]!, row[i + 1]!, row[i + 2]!), kept);
+      row.set(preserveLuminosity ? kept : mixed, i);
+    }
+  };
 }
 
 /**

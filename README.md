@@ -143,7 +143,7 @@ A hidden covering layer stays in `layers` with `visible: false`, and its warning
 | Blend modes (all separable and non-separable modes)                         | Supported. Dissolve is drawn as normal, with a warning              |
 | Pixel masks (default color, density, feather), clipping                     | Supported. Feather is approximated, with a warning                  |
 | Vector masks                                                                | Supported. Some path cases are approximated, with a warning         |
-| Solid color fills, curves, vibrance, photo filter                           | Supported. Vibrance and photo filter are approximations of Photoshop's, not exact |
+| Solid color fills, curves, levels, vibrance, photo filter, hue/saturation, color balance | Supported. Vibrance, photo filter, hue/saturation and color balance are approximations of Photoshop's, not exact |
 | Pattern overlay                                                             | Supported. Scale and angle are approximated, with a warning         |
 | Smart objects: embedded PSD, PNG, JPEG, perspective transform               | Supported                                                           |
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
@@ -171,7 +171,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `bit-depth`    | A document that is not 8 bits per channel                                     |
 | `blend-mode`   | Dissolve (approximate) and unknown modes                                      |
 | `fill`         | Gradient and pattern fills                                                    |
-| `adjustment`   | Vibrance and photo filter (approximate) and adjustments other than curves     |
+| `adjustment`   | Vibrance, photo filter, hue/saturation and color balance (approximate) and adjustments other than curves and levels |
 | `effect`       | Layer effects other than pattern overlay, and pattern overlay limits          |
 | `mask`         | Pixel mask feather (approximate)                                              |
 | `vector-mask`  | Even-odd fill, open paths, density and feather of vector masks                |

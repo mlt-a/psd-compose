@@ -1,7 +1,13 @@
 import { access, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { readPsd } from "ag-psd";
-import type { Color, Layer as AgLayer, LayerEffectsInfo, PlacedLayer } from "ag-psd";
+import type {
+  Color,
+  Layer as AgLayer,
+  LayerEffectBevel,
+  LayerEffectsInfo,
+  PlacedLayer,
+} from "ag-psd";
 import "./ag-runtime.ts";
 import { decodeImage, sniffFormat } from "../image-io.ts";
 import type { Raster } from "../raster/buffer.ts";
@@ -230,7 +236,17 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
 
   assignSelectors(layers);
   markSharedSources(layers);
-  const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
+  const doc = {
+    width: raw.width,
+    height: raw.height,
+    colorMode,
+    bitsPerChannel,
+    // Photoshop's defaults, for a file that does not store them.
+    globalAngle: raw.imageResources?.globalAngle ?? 120,
+    globalAltitude: raw.imageResources?.globalAltitude ?? 30,
+    layers,
+    warnings,
+  };
   linkPreview(doc, raw.imageData);
   linkPatterns(doc, raw.patterns);
   linkLinkedFiles(doc, raw.linkedFiles);
@@ -296,6 +312,7 @@ function normalizeLayer(ag: AgLayer, noted: Noted[], newId: () => number): Layer
   for (const effect of effects) {
     if (!RENDERED_EFFECTS.has(effect)) warn(noted, "effect", "unsupported", effect, id);
   }
+  if (effects.includes("bevel")) warnBevel(ag.effects!.bevel!, kind, id, noted);
   if (kind === "text") warn(noted, "text", "stored", "text layer", id);
   if (ag.mask && !ag.mask.disabled && maskBounds && (ag.mask.userMaskFeather ?? 0) > 0) {
     // The feather is a blur whose radius-to-sigma ratio is estimated, not measured.
@@ -358,6 +375,33 @@ function warnVectorMask(
   ].filter(Boolean);
   if (causes.length > 0) {
     warn(noted, "vector-mask", "approximate", `vector mask ${causes.join(", ")}`, layerId);
+  }
+}
+
+/**
+ * A bevel is drawn but not measured against Photoshop. It is drawn without what it ignores: a
+ * chisel soft edge as chisel hard, the gloss contour as linear, no shape contour, no texture.
+ */
+function warnBevel(bevel: LayerEffectBevel, kind: LayerKind, layerId: number, noted: Noted[]) {
+  // Effects are drawn from a layer's own pixels: a group has none.
+  if (kind === "group") {
+    warn(noted, "effect", "unsupported", "bevel and emboss of a group", layerId);
+    return;
+  }
+  // The stroke it would follow is not drawn.
+  if (bevel.style === "stroke emboss") {
+    warn(noted, "effect", "unsupported", "stroke emboss", layerId);
+    return;
+  }
+  warn(noted, "effect", "approximate", "bevel and emboss", layerId);
+  const causes = [
+    bevel.technique === "chisel soft" && "chisel soft",
+    bevel.contour && !bevel.contour.curve.every((p) => p.x === p.y) && "gloss contour",
+    bevel.useShape && "contour",
+    bevel.useTexture && "texture",
+  ].filter(Boolean);
+  if (causes.length > 0) {
+    warn(noted, "effect", "approximate", `bevel and emboss ${causes.join(", ")}`, layerId);
   }
 }
 

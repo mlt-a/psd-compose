@@ -7,6 +7,7 @@ import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
 import type { Band, Raster } from "../raster/buffer.ts";
 import { blendFunction, blendRow } from "./blend.ts";
 import { adjustmentOf } from "./adjust.ts";
+import { bevelPasses } from "./bevel.ts";
 import type { RowAdjustment } from "./adjust.ts";
 import { patternOverlayOf } from "./effects.ts";
 import type { RowEffect } from "./effects.ts";
@@ -29,6 +30,8 @@ interface DrawOptions {
   clip?: Band;
   /** Compose a group on its own even when it is pass-through. */
   isolate?: boolean;
+  /** Leave out the layer effects: a clipping base's shape is its pixels alone. */
+  bare?: boolean;
 }
 
 export interface ComposeOptions {
@@ -148,7 +151,7 @@ export function layerCoverage(
     const rows = Math.min(BAND_ROWS, doc.height - y0);
     const shapes = bases.map((base) => {
       const shape = acquire(ctx, y0, rows);
-      drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
+      drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true, bare: true });
       return shape;
     });
     const coverage = new Float32Array(doc.width * rows);
@@ -333,15 +336,17 @@ function drawStack(ctx: Context, base: Layer, clipped: Layer[], canvas: Band): v
   }
   // The base alone, with its mask and fill opacity but not its opacity or blend mode.
   const shape = acquire(ctx, canvas.y0, canvas.rows);
-  drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
+  drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true, bare: true });
   if (base.blendClippedElements) {
     // The clipped layers blend onto the base, then the result blends onto the canvas with the
-    // base's own mode and opacity. The base alpha is applied once, as the stack's shape.
+    // base's own mode and opacity. The base alpha is applied once, as the stack's shape. The
+    // base's effects then land over the whole stack.
     for (const layer of clipped) drawLayer(ctx, layer, shape, { atop: true });
     blendSource(ctx, canvas, bandSource(shape), [], {
       mode: base.blendMode,
       opacity: base.opacity,
     });
+    drawEffects(ctx, base, canvas, maskOf(ctx, base), { opacity: base.opacity });
   } else {
     drawLayer(ctx, base, canvas, {});
     for (const layer of clipped) drawLayer(ctx, layer, canvas, { clip: shape });
@@ -377,6 +382,25 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
     opacity,
     atop: options.atop || !!adjust,
   });
+  if (!adjust && !options.bare) drawEffects(ctx, layer, dst, mask, { ...options, opacity });
+}
+
+/**
+ * The bevel of a layer, over the layer: each plane with its own blend mode, under the layer's
+ * mask and opacity but not its fill opacity.
+ */
+function drawEffects(
+  ctx: Context,
+  layer: Layer,
+  dst: Band,
+  mask: MaskPlane[],
+  options: DrawOptions,
+): void {
+  const pixels = layerPixels(ctx, layer);
+  if (!pixels) return;
+  for (const pass of bevelPasses(ctx.doc, layer, pixels.image, pixels.bounds)) {
+    blendSource(ctx, dst, pass.source, mask, { ...options, mode: pass.mode });
+  }
 }
 
 /**
@@ -400,13 +424,19 @@ function smartObjectPixels(ctx: Context, layer: Layer) {
   return undefined;
 }
 
-function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
+/** The pixels a layer is drawn from: a smart object's recomputed render, or the stored ones. */
+function layerPixels(ctx: Context, layer: Layer) {
   const rendered = layer.smartObject && smartObjectPixels(ctx, layer);
   const image = rendered ? rendered.image : layerImage(layer);
   const bounds = rendered ? rendered.bounds : layer.bounds;
-  if (image && bounds) {
+  return image && bounds ? { image, bounds } : undefined;
+}
+
+function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
+  const pixels = layerPixels(ctx, layer);
+  if (pixels) {
     const effect = patternOverlayOf(ctx.doc, layer);
-    return imageSource(ctx, bounds, image, layer.fillOpacity, effect);
+    return imageSource(ctx, pixels.bounds, pixels.image, layer.fillOpacity, effect);
   }
   const color = layer.kind === "fill" ? layer.fill?.color : undefined;
   // The reader writes "unknown" for a color that is not RGB.

@@ -13,6 +13,19 @@ export function gaussianBlur(data: Float32Array, width: number, height: number, 
   }
 }
 
+/** `gaussianBlur` of up to four planes of `width * height` values, in place. */
+export function blurPlanes(planes: Float32Array[], width: number, height: number, sigma: number) {
+  if (!(sigma > 0)) return;
+  const data = new Float32Array(width * height * 4);
+  for (const [c, plane] of planes.entries()) {
+    for (let i = 0; i < plane.length; i++) data[i * 4 + c] = plane[i]!;
+  }
+  gaussianBlur(data, width, height, sigma);
+  for (const [c, plane] of planes.entries()) {
+    for (let i = 0; i < plane.length; i++) plane[i] = data[i * 4 + c]!;
+  }
+}
+
 /**
  * Radii of three boxes whose combined variance is that of a Gaussian of deviation `sigma`
  * (a box of width `w` has a variance of `(w^2 - 1) / 12`). The widths are odd: the nearest

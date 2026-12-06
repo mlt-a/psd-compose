@@ -1,6 +1,7 @@
 import type {
   AdjustmentLayer,
   Layer as AgLayer,
+  LayerEffectBevel,
   LayerEffectPatternOverlay,
   LayerVectorMask,
   LinkedFile,
@@ -71,6 +72,13 @@ export function patternOverlayData(layer: Layer): LayerEffectPatternOverlay | un
   const ag = layers.get(layer);
   const overlay = ag?.effects?.patternOverlay;
   return ag?.effects && !ag.effects.disabled && overlay?.enabled !== false ? overlay : undefined;
+}
+
+/** The bevel and emboss effect when it is enabled. */
+export function bevelData(layer: Layer): LayerEffectBevel | undefined {
+  const ag = layers.get(layer);
+  const bevel = ag?.effects?.bevel;
+  return ag?.effects && !ag.effects.disabled && bevel?.enabled !== false ? bevel : undefined;
 }
 
 export function linkLinkedFiles(doc: PsdDocument, list: LinkedFile[] | undefined): void {

@@ -131,6 +131,9 @@ export interface PsdDocument {
   height: number;
   colorMode: string;
   bitsPerChannel: number;
+  /** Degrees: the light of layer effects that use the global light. */
+  globalAngle: number;
+  globalAltitude: number;
   /** Top to bottom. */
   layers: Layer[];
   warnings: Warning[];

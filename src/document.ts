@@ -1,5 +1,5 @@
 import { stat } from "node:fs/promises";
-import { composedAverage, coverageRows, renderDocument } from "./composite/compose.ts";
+import { composedAverage, coverageRows, movedPixels, renderDocument } from "./composite/compose.ts";
 import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit, LoadedSource } from "./image-io.ts";
 import type { Placement } from "./placement.ts";
@@ -228,7 +228,9 @@ export class Document {
    * Replaces what a selector designates with the solid color `target`, adjusted until the
    * composed average color of the visible layers it designates (see `composedAverage`, their
    * coverages added together) is the target: a blend mode or the base under a clipped layer
-   * shifts what shows. Each try renders only the rows where those layers show. When no source
+   * shifts what shows. Only the pixels the color reaches count: those that change between the
+   * first source and a probe source (what an opaque layer above hides does not). Each try renders
+   * only the rows where those layers show. When no source
    * color reaches the target, the closest is kept, with a `notice` warning that names both.
    * Replaces any earlier replacement of the selector and returns the source color and the
    * composed color reached, `#rrggbb`. `undefined` when the layers show nowhere: the target is
@@ -250,12 +252,21 @@ export class Document {
       current = toHex(source);
       await this.replace(selector, current);
     };
+    // The pixels the layers' color reaches, found once from the first source and a probe far
+    // from it: what an opaque layer above hides never moves and is not measured.
+    let moved: Uint8Array | undefined;
     const solved = await solveColor(fromHex(wanted), async (source) => {
       await use(source);
       rows ??= coverageRows(this.psd, layers, options);
       if (!rows) return undefined;
-      const raster = renderDocument(this.psd, { ...options, rows });
-      return composedAverage(this.psd, raster, layers, { ...options, rows });
+      const render = () => renderDocument(this.psd, { ...options, rows });
+      const raster = render();
+      if (!moved) {
+        await use(source.map((v) => (v < 128 ? 255 : 0)) as Rgb);
+        moved = movedPixels(raster, render());
+        await use(source);
+      }
+      return composedAverage(this.psd, raster, layers, { ...options, rows, moved });
     });
     const code = "match-color";
     this.psd.warnings = this.psd.warnings.filter(
@@ -264,7 +275,13 @@ export class Document {
     if (!solved) {
       this.#replacements.splice(known);
       this.psd.warnings.push(
-        createWarning(code, "notice", "color not matched", layers[0]!, "the layer shows nowhere"),
+        createWarning(
+          code,
+          "notice",
+          "color not matched",
+          layers[0]!,
+          "the layer shows nowhere or its color changes nothing",
+        ),
       );
       return undefined;
     }

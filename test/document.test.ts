@@ -512,6 +512,34 @@ test("matchColor reaches the target of a multiply fill layer under a mask", asyn
   assert.equal(doc.report().replacements.length, 1);
 });
 
+test("matchColor ignores the pixels an opaque layer above hides", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [255, 255, 255], { blendMode: "multiply" }),
+      solidLayer("Cover", [255, 0, 0, 255], { rect: [32, 0, 64, 64] }),
+    ]),
+  );
+  const target = "#806040";
+  await doc.replace("Tint", target);
+  // The coverage mean takes in the opaque red half: it is far from the target.
+  assert.ok(
+    channels(doc.report().fills[0]?.composedAverageColor).some(
+      (v, i) => Math.abs(v - channels(target)[i]!) > 20,
+    ),
+  );
+  const matched = await doc.matchColor("Tint", target);
+  assertWithin(channels(matched?.composed), channels(target), 1);
+  // The visible half, the left one, is what composes to the target.
+  const left = doc.render();
+  const mean = [0, 1, 2].map((c) => {
+    let sum = 0;
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 32; x++) sum += pixel(left, x, y)[c]!;
+    return sum / (32 * 64);
+  });
+  assertWithin(mean, channels(target), 1);
+});
+
 test("matchColor keeps the closest color and warns when the target is out of reach", async () => {
   const doc = await Document.open(
     await writeFixture([

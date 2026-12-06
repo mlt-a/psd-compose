@@ -4,7 +4,7 @@ export type Rgb = [number, number, number];
 export const MAX_ITERATIONS = 6;
 /** A channel this close to its target needs no further move. */
 const TOLERANCE = 0.5;
-/** Below this slope a channel hardly answers its source: the step falls back to a slope of 1. */
+/** A channel hardly answers its source below this slope (in magnitude): its sign is kept, its size floored. */
 const MIN_SLOPE = 0.1;
 
 export interface ColorSolution {
@@ -44,7 +44,8 @@ export async function solveColor(
       if (errors[c]! <= TOLERANCE) return x;
       const previous = history[c]!.findLast((p) => p.x !== x);
       const slope = previous ? (composed[c]! - previous.f) / (x - previous.x) : 1;
-      const step = (target[c]! - composed[c]!) / (slope >= MIN_SLOPE ? slope : 1);
+      const floored = Math.abs(slope) < MIN_SLOPE ? (Math.sign(slope) || 1) * MIN_SLOPE : slope;
+      const step = (target[c]! - composed[c]!) / floored;
       const moved = clamp(x + step);
       return moved === x ? clamp(x + Math.sign(step)) : moved;
     }) as Rgb;

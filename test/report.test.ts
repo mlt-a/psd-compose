@@ -169,6 +169,42 @@ test("a clipped layer is weighted by the alpha of its base", async () => {
   assertClose(channels(doc.report().fills[0]?.composedAverageColor), expected);
 });
 
+test("a fill inside a group under a half mask is weighted by the mask of the group", async () => {
+  const halfMask = solidLayer("m", [0, 0, 0, 255], {
+    mask: { rect: [0, 0, 32, 64], value: 255, defaultColor: 0 },
+  }).mask;
+  const doc = await Document.open(
+    await writeFixture([
+      solidLayer("Left", [255, 0, 0, 255], { rect: [0, 0, 32, 64] }),
+      solidLayer("Right", [0, 0, 255, 255], { rect: [32, 0, 64, 64] }),
+      {
+        name: "Group",
+        blendMode: "normal",
+        mask: halfMask,
+        children: [fillLayer("Tint", [0, 255, 0])],
+      },
+    ]),
+  );
+  assertClose(channels(doc.report().fills[0]?.composedAverageColor), [0, 255, 0]);
+});
+
+test("a fill inside a clipped group is weighted by the alpha of the base of the group", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      solidLayer("Left", [255, 0, 0, 255], { rect: [0, 0, 32, 64] }),
+      solidLayer("Right", [0, 0, 255, 255], { rect: [32, 0, 64, 64] }),
+      solidLayer("Base", [255, 255, 255, 255], { rect: [0, 0, 32, 64] }),
+      {
+        name: "Group",
+        blendMode: "normal",
+        clipping: true,
+        children: [fillLayer("Tint", [0, 255, 0])],
+      },
+    ]),
+  );
+  assertClose(channels(doc.report().fills[0]?.composedAverageColor), [0, 255, 0]);
+});
+
 test("a hidden layer shows nowhere, so it has no composed average", async () => {
   const doc = await Document.open(
     await writeFixture([solidLayer("Background", WHITE), fillLayer("Tint", [0, 255, 0])]),

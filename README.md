@@ -54,7 +54,7 @@ A name shared by several layers is an error that lists them, with one exception.
 
 ### Render: `psd-compose -i <psd> -o <file> [options]`
 
-Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
+Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92 unless `--quality` says otherwise, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)`, a line such as `replaced "Design": 2 layers (1 hidden)` for each replacement that reaches a hidden layer, and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
 psd-compose -i mockup.psd -o out.png \
@@ -62,12 +62,15 @@ psd-compose -i mockup.psd -o out.png \
   --replace "Design=logo.svg" --fit contain --width 2000
 ```
 
-- `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
+- `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original. An SVG placed larger than its content is drawn at a whole multiple of that size, two pixels or more per document pixel of its placement (4096 px per side at most).
 - `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
 - `--hide <layer>`: repeatable. Hides any layer, group or not.
 - `--hide-covers`: hides the opaque instruction layers on top. See below.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
+- `--match-color`: a color placed through a blend mode does not come out as given (a `linear burn` layer over a photo shifts it). With this flag, every `--replace` whose value is a `#rrggbb` color becomes a target: the source color is adjusted until the composed average color of that layer (the `composedAverageColor` below: the mean of the render weighted by where the layer shows) equals the target, measured only on the pixels its color reaches: those that change between the first source and a probe source, so what an opaque layer drawn above hides does not count. It does not make each pixel equal the target: on a textured base only the mean matches. A name that targets several layers is measured on the visible ones together. Cost: one render of the rows the layer covers per try, plus one for the probe on the first try, up to 6 tries (usually 2 to 4), after the other replacements. Text output adds `matched "Design": source #fceacb gives #e9dcc3 (target #e9dcc3)`; the matching `replacements[]` entry gets `matched: { source, composed }`, both `#rrggbb`. A target that no source reaches (a channel stuck at 0 or 255) keeps the closest color and adds a `notice` warning (`code: "match-color"`) that names the target and the color reached. Needs a color `--replace` and `-o`.
+- `--quality N`: JPEG quality, an integer from 1 to 100 (default 92). Only for a `.jpg` output.
+- `--strict`: exits 1 when a warning of level `unsupported` remains. The warnings are still printed. It also applies when describing and to `--verify`.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
 - `--displacement-map <file>`: the map of a displace filter, when the PSD does not carry it.
 
@@ -75,7 +78,7 @@ Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). Th
 
 `--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
-`--replace`, `--hide`, `--hide-covers`, `--fit` and `--width` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
+`--replace`, `--hide`, `--hide-covers`, `--match-color`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
 ### Verify: `psd-compose -i <psd> --verify [--json]`
 
@@ -84,7 +87,7 @@ Measures how close the render is to what Photoshop stored in the file, and ends 
 ### Exit codes
 
 - `0`: success. A fidelity verdict that fails does not change it.
-- `1`: runtime error (unreadable file, ambiguous selector, refused replacement or recolor).
+- `1`: runtime error (unreadable file, ambiguous selector, refused replacement or recolor), or an `unsupported` warning with `--strict`.
 - `2`: usage error. The message and the usage go to stderr.
 
 ## For agents
@@ -100,7 +103,23 @@ Read the JSON on stdout, then open the PNG. The cycle:
 
 ### Compose the artwork
 
-To set the position, a background color or several logos on one face, draw a wrapper SVG instead of composing a raster with another tool.
+To put one logo at a position and size, add a placement to the `--replace` value:
+
+```sh
+psd-compose -i tshirt.psd -o out.png \
+  --replace "Design=logo.svg@0.64,0.27,w=0.12" \
+  --replace "Tag=mono.svg@0.5,0.5,w=0.6,bg=#fbf5ea"
+```
+
+- `@x,y`: the center of the logo, relative to the content (0 to 1; a value outside puts the center outside).
+- `w=`: the width of the logo, relative to the content width (greater than 0). Required. The height follows the ratio of the logo.
+- `bg=#rrggbb`: optional, a background over the whole content. `w=` and `bg=` come in any order.
+- The logo is an SVG, PNG or JPEG file. It is placed at the content size of each target, so layers that share a selector can have different sizes.
+- The suffix is the text after the last `@`. When it is not a placement (no number and comma first), the whole value is a path: `me@home/logo.svg` works. A suffix that starts with a number and a comma but is not valid is an error.
+- A color with a placement is an error, and so is `--fit` (the content has its own ratio).
+- The API takes the same thing as `replace(selector, file, { placement: { x, y, width, background } })`. `parsePlacedSource` in `src/placement.ts` reads the suffix.
+
+For several logos on one face, or any other drawing, write a wrapper SVG instead of composing a raster with another tool.
 
 - Size it `contentWidth` x `contentHeight` (from the report).
 - Add a `<rect>` for the background.
@@ -128,10 +147,19 @@ The wrapper already has the right ratio: use the default `--fit` or `--fit stret
 | -------------- | ---------------------------------------------------------------------------------------------------- |
 | `document`     | `width`, `height`                                                                                    |
 | `layers`       | The layer tree, top to bottom: `id`, `name`, `type`, `visible`, `bbox`, `children`                   |
-| `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
-| `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor)                       |
+| `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `sourceSize`, `renderScale`, `averageColor` and `composedAverageColor` (when rendered) |
+| `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor), `composedAverageColor` (when rendered) |
 | `replacements` | The replacements and recolors made so far, with the layers they changed                              |
 | `warnings`     | See [Warnings](#warnings)                                                                            |
+
+Smart object and fill fields:
+
+- `averageColor`: `#rrggbb`, the mean of the final render inside the quad, weighted by the render alpha. Absent when nothing is drawn there.
+- `composedAverageColor`: `#rrggbb`, the mean of the final render weighted, per pixel, by where the layer shows: its alpha, its masks (pixel and vector, density and feather applied), its fill opacity, and the alpha of its clipping base when it is clipped, then the masks and clipping base of each group above it. Layer opacity and blend mode are not part of the weight. The mean is of what the final render shows there, so it includes what is drawn above the layer. Absent when the layer is hidden or shows nowhere.
+- `sourceSize`: `{ width, height }`, the size in pixels of the raster the layer draws. After a replacement, the rasterized source (an SVG is drawn at a whole multiple of the content size when placed larger). Absent when the content is not decoded (describing without `-o`).
+- `renderScale`: `sourceSize.width / contentWidth`. Above 1, the replacement is drawn finer than the content.
+
+`file` (render only) holds `path`, `format`, `width`, `height` and `outputBytes`, the size of the written file.
 
 A hidden covering layer stays in `layers` with `visible: false`, and its warning is gone.
 
@@ -143,7 +171,7 @@ A hidden covering layer stays in `layers` with `visible: false`, and its warning
 | Blend modes (all separable and non-separable modes)                         | Supported. Dissolve is drawn as normal, with a warning              |
 | Pixel masks (default color, density, feather), clipping                     | Supported. Feather is approximated, with a warning                  |
 | Vector masks                                                                | Supported. Some path cases are approximated, with a warning         |
-| Solid color fills, curves, vibrance                                         | Supported. Vibrance is an approximation of Photoshop's, not exact   |
+| Solid color fills, curves, levels, vibrance, photo filter, hue/saturation, color balance | Supported. Vibrance, photo filter, hue/saturation and color balance are approximations of Photoshop's, not exact |
 | Pattern overlay                                                             | Supported. Scale and angle are approximated, with a warning         |
 | Smart objects: embedded PSD, PNG, JPEG, perspective transform               | Supported                                                           |
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
@@ -171,7 +199,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `bit-depth`    | A document that is not 8 bits per channel                                     |
 | `blend-mode`   | Dissolve (approximate) and unknown modes                                      |
 | `fill`         | Gradient and pattern fills                                                    |
-| `adjustment`   | Vibrance (approximate) and adjustments other than curves                      |
+| `adjustment`   | Vibrance, photo filter, hue/saturation and color balance (approximate) and adjustments other than curves and levels |
 | `effect`       | Layer effects other than pattern overlay, and pattern overlay limits          |
 | `mask`         | Pixel mask feather (approximate)                                              |
 | `vector-mask`  | Even-odd fill, open paths, density and feather of vector masks                |

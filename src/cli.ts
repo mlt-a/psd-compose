@@ -2,9 +2,12 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
-import type { Warning } from "./psd/model.ts";
+import { parsePlacedSource } from "./placement.ts";
+import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
+import { walkLayers } from "./psd/selector.ts";
 import { formatInspect, formatVerify } from "./report.ts";
+import type { Replacement } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: psd-compose -i <psd> [options]
@@ -16,23 +19,33 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --replace "<layer>=<source>"
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
+      --match-color        Adjust each --replace with a #rrggbb color until the layer composes
+                           to that color (its mean color under the layer's coverage), whatever
+                           its blend mode: up to 6 renders per color
       --hide <layer>       Hide a layer (repeatable, applied before the replacements)
       --hide-covers        Hide the layers a "cover" warning names ("Delete this layer"),
                            before --hide and --replace
       --fit contain|cover|stretch
                            How a replacement fills the content (default: contain)
       --width <n>          Resize the output to n pixels wide, ratio kept
+      --quality <1-100>    JPEG quality (default: 92), for a .jpg output
       --verify             Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
       --stored-pixels      Draw the pixels Photoshop stored, not the recomputed smart objects
       --displacement-map <file>
                            Map for a displace filter (a PSD, PNG or JPEG file)
+      --strict             Exit 1 when an "unsupported" warning remains (the warnings are
+                           still printed)
       --json               Print the report as JSON on stdout
   -h, --help               Show this help
       --version            Show the version
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
 smart object content (see "content" when describing). A fill layer only takes a #rrggbb color.
+
+A file can be placed in the content: "<layer>=<file>@<x>,<y>,w=<width>[,bg=#rrggbb]". x and y
+are the center of the logo and w its width, all relative to the content (0 to 1, x and y may go
+outside); its height follows its own ratio. bg fills the whole content. --fit does not apply.
 
 A layer is a name or id:<n>. A duplicated smart object name also takes name#n. A shared name
 is an error, except in --replace: it targets the visible smart objects with that name. A smart
@@ -41,7 +54,7 @@ object wins over a fill layer with the same name.
 A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
 --displacement-map.
 
-Exit codes: 0 success, 1 runtime error, 2 usage error.
+Exit codes: 0 success, 1 runtime error or --strict failure, 2 usage error.
 `;
 
 class UsageError extends Error {}
@@ -52,8 +65,11 @@ const OPTIONS = {
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
   "hide-covers": { type: "boolean" },
+  "match-color": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
+  quality: { type: "string" },
+  strict: { type: "boolean" },
   verify: { type: "boolean" },
   "stored-pixels": { type: "boolean" },
   "displacement-map": { type: "string" },
@@ -66,8 +82,26 @@ function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+function failsStrict(strict: boolean | undefined, warnings: Warning[]): number {
+  return strict && warnings.some((w) => w.level === "unsupported") ? 1 : 0;
+}
+
 function warningLines(warnings: Warning[]): string[] {
   return warnings.length > 0 ? ["Warnings:", ...warnings.map((w) => `  ${w.message}`)] : [];
+}
+
+/** A replacement that reaches a hidden layer changes nothing on screen: say so. */
+function hiddenNotes(psd: PsdDocument, replacements: Replacement[]): string[] {
+  const hidden = new Set<number>();
+  walkLayers(psd.layers, (layer) => {
+    if (!layer.visible) hidden.add(layer.id);
+  });
+  return replacements.flatMap(({ selector, affectedLayers }) => {
+    const count = affectedLayers.filter((l) => hidden.has(l.id)).length;
+    if (count === 0) return [];
+    const n = affectedLayers.length;
+    return [`replaced "${selector}": ${n} layer${n === 1 ? "" : "s"} (${count} hidden)`];
+  });
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -106,8 +140,10 @@ async function main(argv: string[]): Promise<number> {
       values.replace && "--replace",
       values.hide && "--hide",
       values["hide-covers"] && "--hide-covers",
+      values["match-color"] && "--match-color",
       values.fit !== undefined && "--fit",
       values.width !== undefined && "--width",
+      values.quality !== undefined && "--quality",
     ].filter(Boolean);
     if (needsOutput.length > 0) {
       const options = needsOutput.join(", ");
@@ -133,18 +169,25 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(
       values.json ? json({ ...result, layers }) : `${formatVerify(result, layers)}\n`,
     );
-    return 0;
+    return failsStrict(values.strict, doc.warnings);
   }
 
   if (!render) {
     const { psd, report } = await inspectFile(input);
     process.stdout.write(values.json ? json(report) : `${formatInspect(psd, report.warnings)}\n`);
-    return 0;
+    return failsStrict(values.strict, report.warnings);
   }
 
   const width = values.width === undefined ? undefined : Number(values.width);
   if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
     throw new UsageError("--width must be a positive integer");
+  }
+  const quality = values.quality === undefined ? undefined : Number(values.quality);
+  if (values.quality !== undefined) {
+    if (!(/^\d+$/.test(values.quality) && quality! >= 1 && quality! <= 100)) {
+      throw new UsageError("--quality must be an integer from 1 to 100");
+    }
+    if (!/\.jpe?g$/i.test(output)) throw new UsageError("--quality needs a .jpg output");
   }
   const fit = values.fit ?? "contain";
   if (fit !== "contain" && fit !== "cover" && fit !== "stretch") {
@@ -155,27 +198,60 @@ async function main(argv: string[]): Promise<number> {
     if (at < 1 || at === spec.length - 1) {
       throw new UsageError(`--replace takes "<layer>=<source>", got "${spec}"`);
     }
-    return [spec.slice(0, at), spec.slice(at + 1)] as const;
+    try {
+      return [spec.slice(0, at), parsePlacedSource(spec.slice(at + 1))] as const;
+    } catch (error) {
+      throw new UsageError(error instanceof Error ? error.message : String(error));
+    }
   });
+  if (values.fit !== undefined && replacements.some(([, { placement }]) => placement)) {
+    throw new UsageError(
+      "--fit cannot be combined with a placement (@x,y,w=...): the placed logo keeps its own ratio",
+    );
+  }
+  const colors = replacements
+    .map(([selector, { source }]) => [selector, source] as const)
+    .filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
+  if (values["match-color"] && colors.length === 0) {
+    throw new UsageError("--match-color needs a --replace with a #rrggbb color");
+  }
   const doc = await Document.open(input, {
     displacementMap: values["displacement-map"],
     storedPixels: values["stored-pixels"],
   });
   if (values["hide-covers"]) doc.hideCovers();
   for (const layer of values.hide ?? []) doc.setVisible(layer, false);
-  for (const [selector, source] of replacements) {
+  for (const [selector, { source, placement }] of replacements) {
     // In order: a later replacement of a shared source wins.
     // oxlint-disable-next-line no-await-in-loop
-    await doc.replace(selector, source, { fit });
+    await doc.replace(selector, source, { fit, placement });
   }
-  const written = await doc.export(output, { width });
+  const matches: string[] = [];
+  if (values["match-color"]) {
+    for (const [selector, target] of colors) {
+      // Once every replacement is in: a color can depend on what the others draw.
+      // oxlint-disable-next-line no-await-in-loop
+      const matched = await doc.matchColor(selector, target);
+      if (matched) {
+        matches.push(
+          `matched "${selector}": source ${matched.source} gives ${matched.composed} (target ${target.trim().toLowerCase()})`,
+        );
+      }
+    }
+  }
+  const written = await doc.export(output, { width, quality });
   const report = doc.report();
   process.stdout.write(
     values.json
       ? json({ file: written, ...report })
-      : `${[`wrote ${written.path} (${written.width}x${written.height})`, ...warningLines(report.warnings)].join("\n")}\n`,
+      : `${[
+          `wrote ${written.path} (${written.width}x${written.height})`,
+          ...hiddenNotes(doc.psd, report.replacements),
+          ...matches,
+          ...warningLines(report.warnings),
+        ].join("\n")}\n`,
   );
-  return 0;
+  return failsStrict(values.strict, report.warnings);
 }
 
 main(process.argv.slice(2)).then(

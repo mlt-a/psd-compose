@@ -4,7 +4,9 @@ import { dirname, resolve } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { CreateRaw } from "sharp";
-import { isHexColor } from "./psd/model.ts";
+import { placementSvg } from "./placement.ts";
+import type { Placement } from "./placement.ts";
+import { isHexColor, missingHashHint } from "./psd/model.ts";
 import type { WarningLevel } from "./psd/model.ts";
 import type { Raster } from "./raster/buffer.ts";
 
@@ -18,14 +20,14 @@ function rawImage(raster: Raster, width?: number) {
 export async function writeImage(
   path: string,
   raster: Raster,
-  { format, width }: { format: "png" | "jpeg"; width?: number },
+  { format, width, quality = 92 }: { format: "png" | "jpeg"; width?: number; quality?: number },
 ): Promise<void> {
   const image = rawImage(raster, width);
   if (format === "png") await image.png().toFile(path);
   else
     await image
       .flatten({ background: "#ffffff" })
-      .jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
+      .jpeg({ quality, chromaSubsampling: "4:4:4" })
       .toFile(path);
 }
 
@@ -82,6 +84,8 @@ export async function loadSource(source: string | Uint8Array): Promise<LoadedSou
     return { color: source.trim(), warnings: [] };
   }
   const path = typeof source === "string" && !source.trimStart().startsWith("<") ? source : "";
+  const hint = path && !existsSync(path) ? missingHashHint(path) : undefined;
+  if (hint) throw new Error(hint);
   const bytes =
     typeof source !== "string" ? source : path ? await readFile(path) : Buffer.from(source);
   const format = sniffFormat(bytes);
@@ -91,6 +95,44 @@ export async function loadSource(source: string | Uint8Array): Promise<LoadedSou
     throw new Error("the source is not a #rrggbb color, an SVG, a PNG or a JPEG image");
   }
   return loadSvg(text, path ? dirname(resolve(path)) : process.cwd());
+}
+
+/** A logo to place: where to read it and its own size. */
+export interface PlacedLogo {
+  href: string;
+  width: number;
+  height: number;
+  /** What the logo's own source says: the wrapper that places it cannot see it. */
+  warnings: SourceWarning[];
+}
+
+/**
+ * Reads the logo of a placement: an SVG, PNG or JPEG file, or its bytes or SVG text. A file is
+ * referred to by its absolute path, anything else is embedded.
+ */
+export async function loadLogo(source: string | Uint8Array): Promise<PlacedLogo> {
+  const loaded = await loadSource(source);
+  if (loaded.color) throw new Error("a placement needs an SVG, PNG or JPEG image, not a color");
+  const isPath = typeof source === "string" && !source.trimStart().startsWith("<");
+  const bytes = typeof source === "string" ? Buffer.from(source) : source;
+  // The wrapper draws a raster as it is stored: resvg ignores EXIF orientation.
+  const { width, height } = loaded.svg ?? (await sharp(loaded.image).metadata());
+  const mime = loaded.svg ? "image/svg+xml" : `image/${sniffFormat(bytes)}`;
+  const href = isPath
+    ? resolve(source)
+    : `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+  return { href, width: width!, height: height!, warnings: loaded.warnings };
+}
+
+/** The SVG source that draws `logo` as `placement` says in a content of `width` x `height`. */
+export function loadPlaced(
+  logo: PlacedLogo,
+  placement: Placement,
+  width: number,
+  height: number,
+): LoadedSource {
+  const placed = loadSvg(placementSvg(placement, logo, width, height), process.cwd());
+  return { ...placed, warnings: [...logo.warnings, ...placed.warnings] };
 }
 
 /** Draws a loaded source at `width` by `height`. */

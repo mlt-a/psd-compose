@@ -67,3 +67,12 @@ function rasterOf(doc: PsdDocument, sourceId: string, render: DocumentRenderer):
   if (format === "png" || format === "jpeg") return "the image could not be decoded";
   return "the content is not a PSD, PSB, PNG or JPEG file";
 }
+
+/** Size of the raster a source draws: its decoded image, or its embedded document. */
+export function sourceSize(
+  doc: PsdDocument,
+  sourceId: string,
+): { width: number; height: number } | undefined {
+  const raster = decodedImage(doc, sourceId) ?? embeddedDocument(doc, sourceId);
+  return raster && { width: raster.width, height: raster.height };
+}

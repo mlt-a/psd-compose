@@ -100,6 +100,12 @@ export function isHexColor(text: string): boolean {
   return /^#[0-9a-f]{6}$/i.test(text);
 }
 
+/** The error text for `rrggbb` given without its `#`: it names the color the caller meant. */
+export function missingHashHint(text: string): string | undefined {
+  const bare = text.trim();
+  return /^[0-9a-f]{6}$/i.test(bare) ? `"${bare}" looks like a color: write "#${bare}"` : undefined;
+}
+
 /** What messages call a layer: its selector, or its name before selectors exist. */
 export function layerLabel(layer: { name: string; selector?: string }): string {
   return layer.selector ?? layer.name;

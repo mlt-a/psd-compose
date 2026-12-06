@@ -6,8 +6,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
+import { parsePlacedSource } from "../src/placement.ts";
 import { SelectorError } from "../src/psd/selector.ts";
-import { fillLayer, guid, pixel, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
+import { decodedImage } from "../src/psd/pixels.ts";
+import {
+  fillLayer,
+  guid,
+  pixel,
+  solidLayer,
+  texturedLayer,
+  writeFixture,
+} from "./fixtures/synthetic.ts";
 
 const WHITE: [number, number, number, number] = [255, 255, 255, 255];
 
@@ -232,6 +241,47 @@ test("hideCovers leaves a covering smart object or fill layer for the replacemen
   assert.ok(fill.report().layers[0]?.visible);
 });
 
+/** A smart object whose content is `width` x `height`, placed on the rectangle `rect`. */
+function sized(rect: [number, number, number, number], width: number, height: number): Layer {
+  const layer = placed("Logo", guid(1), rect);
+  return { ...layer, placedLayer: { ...layer.placedLayer!, width, height } };
+}
+
+const drawnSize = (doc: Document) => {
+  const raster = decodedImage(doc.psd, guid(1))!;
+  return [raster.width, raster.height];
+};
+
+test("an SVG placed larger than its content is drawn finer, in the content aspect", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"><rect width="30" height="20" fill="#0000ff"/></svg>`;
+  // 30x20 content on a 60x40 placement: 2 texels per pixel is 4 times the content.
+  const doc = await openOver([sized([4, 4, 64, 44], 30, 20)]);
+  await doc.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(doc), [120, 80]);
+  // A reduced content is read from its mip pyramid: drawing it finer would not sharpen it.
+  const small = await openOver([sized([4, 4, 54, 61], 106, 119)]);
+  await small.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(small), [106, 119]);
+});
+
+test("a PNG is drawn at the size of its content, however large its placement", async () => {
+  const png = await sharp({
+    create: { width: 300, height: 200, channels: 4, background: { r: 0, g: 0, b: 255, alpha: 1 } },
+  })
+    .png()
+    .toBuffer();
+  const doc = await openOver([sized([4, 4, 64, 44], 30, 20)]);
+  await doc.replaceSmartObject("Logo", new Uint8Array(png));
+  assert.deepEqual(drawnSize(doc), [30, 20]);
+});
+
+test("a drawn SVG stops at 4096 pixels per side", async () => {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"/>`;
+  const doc = await openOver([placed("Logo", guid(1), [0, 0, 2400, 2400])]);
+  await doc.replaceSmartObject("Logo", svg);
+  assert.deepEqual(drawnSize(doc), [4080, 4080]);
+});
+
 test("fit cover fills the content and crops, stretch distorts", async () => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#0000ff"/></svg>`;
   const cover = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
@@ -401,4 +451,204 @@ test("a recolor is refused when stored pixels are drawn", async () => {
   ]);
   const doc = await Document.open(path, { storedPixels: true });
   assert.throws(() => doc.setFillColor("Tint", "#00ff00"), /stored pixels/);
+});
+
+/** `#rrggbb` as numbers. */
+function channels(hex: string | undefined): number[] {
+  assert.match(hex ?? "", /^#[0-9a-f]{6}$/);
+  return [1, 3, 5].map((i) => parseInt(hex!.slice(i, i + 2), 16));
+}
+
+function assertWithin(actual: number[], expected: number[], tolerance: number) {
+  assert.ok(
+    actual.every((v, i) => Math.abs(v - expected[i]!) <= tolerance),
+    `${actual} is not within ${tolerance} of ${expected}`,
+  );
+}
+
+test("matchColor makes a linear burn layer clipped on a textured base compose to the target", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Shirt"),
+      { ...placed("Design", guid(1), [8, 8, 56, 56]), blendMode: "linear burn", clipping: true },
+    ]),
+  );
+  const target = "#645a50";
+  await doc.replace("Design", target);
+  const naive = channels(doc.report().smartObjects[0]?.composedAverageColor);
+  assert.ok(
+    naive.some((v, i) => Math.abs(v - channels(target)[i]!) > 20),
+    `${naive}`,
+  );
+
+  const matched = await doc.matchColor("Design", target);
+  const report = doc.report();
+  assertWithin(channels(matched?.composed), channels(target), 1);
+  assertWithin(channels(report.smartObjects[0]?.composedAverageColor), channels(target), 1);
+  assert.notEqual(matched?.source, target);
+  assert.deepEqual(
+    report.replacements.map((r) => r.matched),
+    [matched],
+  );
+  assert.deepEqual(
+    report.warnings.filter((w) => w.code === "match-color"),
+    [],
+  );
+});
+
+test("matchColor reaches the target of a multiply fill layer under a mask", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [255, 255, 255], {
+        blendMode: "multiply",
+        mask: { rect: [0, 0, 32, 64], value: 255, defaultColor: 0 },
+      }),
+    ]),
+  );
+  const matched = await doc.matchColor("Tint", "#706050");
+  assertWithin(channels(doc.report().fills[0]?.composedAverageColor), [0x70, 0x60, 0x50], 1);
+  assertWithin(channels(matched?.composed), [0x70, 0x60, 0x50], 1);
+  assert.equal(doc.report().replacements.length, 1);
+});
+
+test("matchColor ignores the pixels an opaque layer above hides", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [255, 255, 255], { blendMode: "multiply" }),
+      solidLayer("Cover", [255, 0, 0, 255], { rect: [32, 0, 64, 64] }),
+    ]),
+  );
+  const target = "#806040";
+  await doc.replace("Tint", target);
+  // The coverage mean takes in the opaque red half: it is far from the target.
+  assert.ok(
+    channels(doc.report().fills[0]?.composedAverageColor).some(
+      (v, i) => Math.abs(v - channels(target)[i]!) > 20,
+    ),
+  );
+  const matched = await doc.matchColor("Tint", target);
+  assertWithin(channels(matched?.composed), channels(target), 1);
+  // The visible half, the left one, is what composes to the target.
+  const left = doc.render();
+  const mean = [0, 1, 2].map((c) => {
+    let sum = 0;
+    for (let y = 0; y < 64; y++) for (let x = 0; x < 32; x++) sum += pixel(left, x, y)[c]!;
+    return sum / (32 * 64);
+  });
+  assertWithin(mean, channels(target), 1);
+});
+
+test("matchColor keeps the closest color and warns when the target is out of reach", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [10, 10, 10], { blendMode: "multiply" }),
+    ]),
+  );
+  const matched = await doc.matchColor("Tint", "#ffffff");
+  assert.equal(matched?.source, "#ffffff");
+  const [warning] = doc.report().warnings.filter((w) => w.code === "match-color");
+  assert.equal(warning?.level, "notice");
+  assert.match(warning?.message ?? "", /target #ffffff, composed #[0-9a-f]{6} from source #ffffff/);
+  assert.notEqual(matched?.composed, "#ffffff");
+  // Matching again does not stack the warnings.
+  await doc.matchColor("Tint", "#ffffff");
+  assert.equal(doc.report().warnings.filter((w) => w.code === "match-color").length, 1);
+});
+
+test("matchColor on a layer that shows nowhere warns and returns nothing", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      { ...fillLayer("Tint", [10, 10, 10]), hidden: true },
+    ]),
+  );
+  assert.equal(await doc.matchColor("Tint", "#808080"), undefined);
+  assert.match(
+    doc.report().warnings.find((w) => w.code === "match-color")?.message ?? "",
+    /shows nowhere/,
+  );
+  await assert.rejects(doc.matchColor("Tint", "808080"), /looks like a color: write "#808080"/);
+});
+
+const RED_RECT = `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="#ff0000"/></svg>`;
+
+async function writeLogo(name: string, text: string | Buffer): Promise<string> {
+  const path = join(await mkdtemp(join(tmpdir(), "psd-compose-")), name);
+  await writeFile(path, text);
+  return path;
+}
+
+test("a placement draws the logo at its center and width, height from its ratio", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  // Content 40x40 at document (4, 4): the logo is 20x10 at content x 0..20, y 25..35.
+  await doc.replaceSmartObject("Logo", await writeLogo("logo.svg", RED_RECT), {
+    placement: { x: 0.25, y: 0.75, width: 0.5 },
+  });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 5, 30), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 22, 37), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 5, 27), WHITE);
+  assert.deepEqual(pixel(raster, 5, 39), WHITE);
+  assert.deepEqual(pixel(raster, 26, 33), WHITE);
+});
+
+test("a placement reads the size of a PNG, and bg fills the whole content under the logo", async () => {
+  const png = await sharp({ create: { width: 8, height: 4, channels: 3, background: "#00ff00" } })
+    .png()
+    .toBuffer();
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", await writeLogo("mark.png", png), {
+    placement: { x: 0.5, y: 0.5, width: 0.5, background: "#0000ff" },
+  });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 24, 24), [0, 255, 0, 255]);
+  assert.deepEqual(pixel(raster, 24, 17), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(raster, 5, 5), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(raster, 42, 42), [0, 0, 255, 255]);
+});
+
+test("a placement with a color, on a fill layer or out of range is an error", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const placement = { x: 0.5, y: 0.5, width: 0.5 };
+  await assert.rejects(
+    doc.replaceSmartObject("Logo", "#ff0000", { placement }),
+    /needs an SVG, PNG or JPEG image, not a color/,
+  );
+  const logo = await writeLogo("logo.svg", RED_RECT);
+  await assert.rejects(
+    doc.replaceSmartObject("Logo", logo, { placement: { ...placement, width: 0 } }),
+    /Invalid placement/,
+  );
+  const fill = await openOver([fillLayer("Tint", [16, 32, 48])]);
+  await assert.rejects(
+    fill.replace("Tint", "#ff0000", { placement }),
+    /Cannot place a logo on fill layer "Tint"/,
+  );
+});
+
+test("a placement suffix is read after the last @ only when it is complete", () => {
+  assert.deepEqual(parsePlacedSource("logo.svg@0.64,0.27,w=0.12"), {
+    source: "logo.svg",
+    placement: { x: 0.64, y: 0.27, width: 0.12 },
+  });
+  assert.deepEqual(parsePlacedSource("a@b/m.svg@-0.1, .5,bg=#FBF5EA,w=1"), {
+    source: "a@b/m.svg",
+    placement: { x: -0.1, y: 0.5, width: 1, background: "#fbf5ea" },
+  });
+  for (const path of ["me@home/logo.svg", "logo@2x.png", "<svg>@x</svg>", "logo.svg@"]) {
+    assert.deepEqual(parsePlacedSource(path), { source: path });
+  }
+  for (const bad of [
+    "logo.svg@0.5,0.5",
+    "logo.svg@0.5,w=0.1",
+    "logo.svg@0.5,0.5,w=0",
+    "logo.svg@0.5,0.5,w=0.1,w=0.2",
+    "logo.svg@0.5,0.5,w=0.1,bg=red",
+    "logo.svg@0.5,0.5,width=0.1",
+  ]) {
+    assert.throws(() => parsePlacedSource(bad), /Expected "<source>@<x>,<y>,w=<width>/, bad);
+  }
 });

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,7 +47,13 @@ test("with -o, the image is written and the report carries file", async () => {
   const { status, stdout } = run("-i", await fixture(), "-o", out, "--json");
   assert.equal(status, 0);
   assert.ok(existsSync(out));
-  assert.deepEqual(JSON.parse(stdout).file, { path: out, format: "png", width: 64, height: 64 });
+  assert.deepEqual(JSON.parse(stdout).file, {
+    path: out,
+    format: "png",
+    width: 64,
+    height: 64,
+    outputBytes: statSync(out).size,
+  });
 });
 
 test("with -o and no --json, one line names the file and its size", async () => {
@@ -226,4 +232,159 @@ test("--replace refuses a file or SVG text on a fill layer, and lists the target
   const { status, stderr } = run("-i", psd, "-o", out, "--replace", "Nope=#ff0000");
   assert.equal(status, 1);
   assert.match(stderr, /Smart objects: "Logo" \(id:\d+\)\. Fill layers: "Tint" \(id:\d+\)/);
+});
+
+test("a color without # gets a hint, on a fill layer and on a smart object", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    fillLayer("Tint", [255, 0, 0]),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  for (const target of ["Tint", "Logo"]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--replace", `${target}=a8b693`);
+    assert.equal(status, 1, target);
+    assert.match(stderr, /"a8b693" looks like a color: write "#a8b693"/, target);
+  }
+  const { stderr } = run("-i", psd, "-o", out, "--replace", "Tint=logo.svg");
+  assert.match(stderr, /takes a #rrggbb color, not "logo.svg"/);
+});
+
+test("the JSON report rounds the quad to 2 decimals", async () => {
+  const psd = await writeFixture([
+    smartObjectLayer("Logo", { sourceId: guid(1), x: 0.1 + 0.2, warpStyle: "none" }),
+  ]);
+  const { stdout } = run("-i", psd, "--json");
+  for (const [x, y] of JSON.parse(stdout).smartObjects[0].quad) {
+    assert.equal(x, Math.round(x * 100) / 100);
+    assert.equal(y, Math.round(y * 100) / 100);
+  }
+  assert.doesNotMatch(stdout, /\d\.\d{3,}/);
+});
+
+test("--quality sets the JPEG quality and is refused elsewhere", async () => {
+  const psd = await fixture();
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
+  const size = (name: string, ...extra: string[]) => {
+    const out = join(dir, name);
+    assert.equal(run("-i", psd, "-o", out, ...extra).status, 0);
+    return readFileSync(out).length;
+  };
+  assert.ok(size("low.jpg", "--quality", "5") < size("high.jpg", "--quality", "100"));
+
+  const out = join(dir, "q.jpg");
+  for (const bad of ["0", "101", "1.5", "abc"]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--quality", bad);
+    assert.equal(status, 2, bad);
+    assert.match(stderr, /--quality must be an integer from 1 to 100/);
+  }
+  const png = run("-i", psd, "-o", join(dir, "q.png"), "--quality", "80");
+  assert.equal(png.status, 2);
+  assert.match(png.stderr, /--quality needs a \.jpg output/);
+  const none = run("-i", psd, "--quality", "80");
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /--quality needs -o/);
+});
+
+test("--strict exits 1 on an unsupported warning, after printing the warnings", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>x</text></svg>";
+  const warns = (json: string) =>
+    JSON.parse(json).warnings.some((w: { level: string }) => w.level === "unsupported");
+
+  const plain = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--json");
+  assert.equal(plain.status, 0);
+  assert.ok(warns(plain.stdout));
+
+  const strict = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--json", "--strict");
+  assert.equal(strict.status, 1);
+  assert.ok(warns(strict.stdout));
+  const text = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--strict");
+  assert.equal(text.status, 1);
+  assert.match(text.stdout, /unsupported: SVG text/);
+
+  const clean = run("-i", psd, "-o", out, "--replace", "Logo=#ff0000", "--strict");
+  assert.equal(clean.status, 0);
+});
+
+test("a placed logo keeps the warnings of its own SVG, so --strict fails on them", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const svg = join(await mkdtemp(join(tmpdir(), "psd-compose-")), "logo.svg");
+  writeFileSync(
+    svg,
+    "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>x</text></svg>",
+  );
+  const placed = run("-i", psd, "-o", out, "--replace", `Logo=${svg}@0.5,0.5,w=0.4`, "--strict");
+  assert.equal(placed.status, 1);
+  assert.match(placed.stdout, /unsupported: SVG text/);
+});
+
+test("--strict applies to describing and --verify", async () => {
+  const clean = await fixture();
+  assert.equal(run("-i", clean, "--strict").status, 0);
+  assert.equal(run("-i", clean, "--verify", "--strict").status, 0);
+
+  const psd = await writeFixture([
+    { ...pixelLayer("Odd"), effects: { dropShadow: [{ enabled: true }] } },
+  ]);
+  const described = run("-i", psd, "--strict");
+  assert.match(described.stdout, /unsupported/);
+  assert.equal(described.status, 1);
+  assert.equal(run("-i", psd, "--verify", "--strict").status, 1);
+  assert.equal(run("-i", psd).status, 0);
+});
+
+test("a replacement that reaches a hidden layer says so, and a visible one stays silent", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
+    smartObjectLayer("Other", { sourceId: guid(2), x: 20 }),
+  ]);
+  const hidden = run("-i", psd, "-o", await outPath(), "--replace", "Logo=#00ff00");
+  assert.equal(hidden.status, 0);
+  assert.match(hidden.stdout, /^wrote .* \(64x64\)\nreplaced "Logo": 1 layer \(1 hidden\)\n/);
+  const visible = run("-i", psd, "-o", await outPath(), "--replace", "Other=#00ff00");
+  assert.doesNotMatch(visible.stdout, /replaced/);
+});
+
+test("--replace places a logo with a suffix, and a path with an @ still loads", async () => {
+  const psd = await fixture();
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
+  const logo = join(dir, "me@home.svg");
+  writeFileSync(
+    logo,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>`,
+  );
+  // Content 100x50 drawn in the 16x16 square at the top left: the logo covers its middle half.
+  const placed = await outPath();
+  const result = run("-i", psd, "-o", placed, "--replace", `Logo=${logo}@0.5,0.5,w=0.5,bg=#0000ff`);
+  assert.equal(result.status, 0, result.stderr);
+  const raster = await sharp(placed).raw().toBuffer();
+  assert.deepEqual([...raster.subarray((8 * 64 + 8) * 4, (8 * 64 + 8) * 4 + 3)], [255, 0, 0]);
+  assert.deepEqual([...raster.subarray((8 * 64 + 1) * 4, (8 * 64 + 1) * 4 + 3)], [0, 0, 255]);
+  const plain = await outPath();
+  const loaded = run("-i", psd, "-o", plain, "--replace", `Logo=${logo}`);
+  assert.equal(loaded.status, 0, loaded.stderr);
+  const full = await sharp(plain).raw().toBuffer();
+  assert.deepEqual([...full.subarray((8 * 64 + 8) * 4, (8 * 64 + 8) * 4 + 3)], [255, 0, 0]);
+});
+
+test("a placement with --fit, or a malformed one, is a usage error", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  const fit = run("-i", psd, "-o", out, "--replace", "Logo=a.svg@0.5,0.5,w=0.2", "--fit", "cover");
+  assert.equal(fit.status, 2);
+  assert.match(fit.stderr, /--fit cannot be combined with a placement/);
+  const malformed = run("-i", psd, "-o", out, "--replace", "Logo=a.svg@0.5,0.5");
+  assert.equal(malformed.status, 2);
+  assert.match(malformed.stderr, /w= is required.*Expected "<source>@<x>,<y>,w=<width>/);
+  assert.ok(!existsSync(out));
 });

@@ -155,6 +155,24 @@ export function solidLayer(
   };
 }
 
+/** An opaque pixel layer whose color varies with the position: its mean is no pixel's color. */
+export function texturedLayer(name: string, size = SIZE): Layer {
+  const data = new Uint8ClampedArray(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      data.set([150 + x, 170 + y, 190 + ((x * y) % 50), 255], (y * size + x) * 4);
+    }
+  }
+  return {
+    name,
+    left: 0,
+    top: 0,
+    right: size,
+    bottom: size,
+    imageData: { width: size, height: size, data },
+  };
+}
+
 /**
  * A solid color fill layer. Its stored pixels are `stored` (default: the fill color), to tell
  * them from a render that draws the color.

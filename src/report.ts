@@ -1,7 +1,9 @@
 import type { Bounds, Layer, LayerKind, PsdDocument, Quad, Warning } from "./psd/model.ts";
+import { composedAverage } from "./composite/compose.ts";
 import { coverWarning } from "./psd/cover.ts";
 import { walkLayers } from "./psd/selector.ts";
 import type { Raster } from "./raster/buffer.ts";
+import { sourceSize } from "./smart-object/content.ts";
 import { unrenderable } from "./smart-object/render.ts";
 import { DOCUMENT_PSNR_MIN, IDENTICAL_DB, LAYER_PSNR_MIN } from "./verify.ts";
 import type { DocumentVerification, LayerVerification } from "./verify.ts";
@@ -34,6 +36,23 @@ export interface SmartObjectSummary {
   sharedWith: number[];
   /** Mean color of the render under the quad, `#rrggbb`. Absent when nothing is drawn there. */
   averageColor?: string;
+  /**
+   * Mean color of the render weighted by where this layer shows (its alpha, masks, fill opacity
+   * and clipping base, not its opacity or blend mode), `#rrggbb`. Absent when it shows nowhere.
+   */
+  composedAverageColor?: string;
+  /** Size in pixels of the raster the layer draws: the content, or its rasterized replacement. */
+  sourceSize?: { width: number; height: number };
+  /** `sourceSize.width / contentWidth`: above 1 when an SVG replacement is drawn finer. */
+  renderScale?: number;
+}
+
+/** The result of `Document.matchColor`, both `#rrggbb`. */
+export interface MatchedColor {
+  /** The color the layer is filled with. */
+  source: string;
+  /** The mean color of the render under the layer's coverage with that source. */
+  composed: string;
 }
 
 export interface Replacement {
@@ -41,6 +60,8 @@ export interface Replacement {
   selector: string;
   /** Every smart object that now shows the new content: layers that share a source change together. */
   affectedLayers: { id: number; selector: string }[];
+  /** Present when the color was adjusted to compose to the target (`--match-color`). */
+  matched?: MatchedColor;
 }
 
 /** What describing (`--json`) and rendering both report, in the same shape. */
@@ -49,7 +70,7 @@ export interface DocumentReport {
   /** The layer tree, top to bottom. */
   layers: LayerNode[];
   smartObjects: SmartObjectSummary[];
-  fills: { id: number; name: string; color: string }[];
+  fills: { id: number; name: string; color: string; composedAverageColor?: string }[];
   replacements: Replacement[];
   warnings: Warning[];
 }
@@ -72,6 +93,8 @@ export function buildReport(
     const smart = layer.smartObject;
     if (smart) {
       const color = render && averageColor(render, smart.quad);
+      const composed = render && composedHex(doc, render, layer, storedPixels);
+      const size = sourceSize(doc, smart.sourceId);
       const reason = storedPixels
         ? "the document is drawn from stored pixels"
         : replaceBlock(layer, byId);
@@ -79,18 +102,31 @@ export function buildReport(
         selector: layer.selector ?? `id:${layer.id}`,
         id: layer.id,
         visible: layer.visible,
-        quad: smart.quad,
-        contentWidth: smart.contentWidth,
-        contentHeight: smart.contentHeight,
+        quad: roundQuad(smart.quad),
+        contentWidth: round(smart.contentWidth),
+        contentHeight: round(smart.contentHeight),
         warp: smart.warp.style,
         filters: smart.filters.filter((f) => f.enabled).map((f) => f.type),
         replaceable: reason === undefined,
         ...(reason && { reason }),
         sharedWith: smart.sharedWith,
         ...(color && { averageColor: color }),
+        ...(composed && { composedAverageColor: composed }),
+        ...(size && {
+          sourceSize: size,
+          renderScale: round(size.width / smart.contentWidth),
+        }),
       });
     }
-    if (layer.fill?.color) fills.push({ id: layer.id, name: layer.name, color: layer.fill.color });
+    if (layer.fill?.color) {
+      const composed = render && composedHex(doc, render, layer, storedPixels);
+      fills.push({
+        id: layer.id,
+        name: layer.name,
+        color: layer.fill.color,
+        ...(composed && { composedAverageColor: composed }),
+      });
+    }
   });
   const cover = coverWarning(doc);
   return {
@@ -147,13 +183,21 @@ function averageColor(render: Raster, quad: Quad): string | undefined {
     }
   }
   if (weight === 0) return undefined;
-  return `#${sum
-    .map((v) =>
-      Math.round(v / weight)
-        .toString(16)
-        .padStart(2, "0"),
-    )
-    .join("")}`;
+  return hex([sum[0]! / weight, sum[1]! / weight, sum[2]! / weight]);
+}
+
+function composedHex(
+  doc: PsdDocument,
+  render: Raster,
+  layer: Layer,
+  storedPixels: boolean,
+): string | undefined {
+  const mean = composedAverage(doc, render, layer, { storedPixels });
+  return mean && hex(mean);
+}
+
+function hex(color: number[]): string {
+  return `#${color.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
 }
 
 /** Whether a point is inside a convex quad, whichever way its corners turn. */
@@ -210,8 +254,8 @@ function details(layer: Layer): string[] {
   const smart = layer.smartObject;
   if (smart) {
     lines.push(`selector: ${layer.selector}`);
-    lines.push(`quad: ${smart.quad.map(([x, y]) => `(${round(x)}, ${round(y)})`).join(" ")}`);
-    lines.push(`content: ${smart.contentWidth}x${smart.contentHeight}`);
+    lines.push(`quad: ${smart.quad.map(([x, y]) => `(${round(x, 1)}, ${round(y, 1)})`).join(" ")}`);
+    lines.push(`content: ${round(smart.contentWidth)}x${round(smart.contentHeight)}`);
     const mesh = smart.warp.meshPoints ? ` (${smart.warp.meshPoints} mesh points)` : "";
     lines.push(`warp: ${smart.warp.style}${mesh}`);
     if (smart.filters.length > 0) {
@@ -230,8 +274,15 @@ function box(b: Bounds): string {
   return `[${b.left},${b.top} ${b.right - b.left}x${b.bottom - b.top}]`;
 }
 
-function round(n: number): number {
-  return Math.round(n * 10) / 10;
+function roundQuad(quad: Quad): Quad {
+  const point = ([x, y]: Quad[number]) => [round(x), round(y)] as const;
+  return [point(quad[0]), point(quad[1]), point(quad[2]), point(quad[3])];
+}
+
+/** Rounds to `digits` decimals: the report shows `1791`, not `1790.9999999999998`. */
+function round(n: number, digits = 2): number {
+  const scale = 10 ** digits;
+  return Math.round(n * scale) / scale;
 }
 
 function maskLabel(mask: NonNullable<Layer["mask"]>): string {

@@ -11,6 +11,7 @@ import { RENDERED_EFFECTS } from "../composite/effects.ts";
 import { NO_DISPLACEMENT_MAP } from "../smart-object/filters.ts";
 import type { PerspectiveWarp } from "../smart-object/filters.ts";
 import { renderIssues } from "../smart-object/render.ts";
+import { toSrgb } from "./color.ts";
 import { createWarning, layerLabel } from "./model.ts";
 import type {
   Bounds,
@@ -237,14 +238,14 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
   // Messages name the selector, which exists only now.
   const byId = new Map<number, Layer>();
   walkLayers(layers, (layer) => byId.set(layer.id, layer));
-  for (const { code, level, feature, layerId } of noted) {
-    warnings.push(createWarning(code, level, feature, byId.get(layerId)));
+  for (const { code, level, feature, layerId, detail } of noted) {
+    warnings.push(createWarning(code, level, feature, byId.get(layerId), detail));
   }
   return doc;
 }
 
 /** A warning about a layer, whose message waits for the layer's selector. */
-type Noted = Required<Omit<Warning, "message">>;
+type Noted = Required<Omit<Warning, "message">> & { detail?: string };
 
 /** Notes a warning about a layer. */
 function warn(
@@ -253,8 +254,9 @@ function warn(
   level: WarningLevel,
   feature: string,
   layerId: number,
+  detail?: string,
 ): void {
-  noted.push({ code, level, feature, layerId });
+  noted.push({ code, level, feature, layerId, ...(detail && { detail }) });
 }
 
 function normalize(agLayers: AgLayer[], noted: Noted[], newId: () => number): Layer[] {
@@ -274,7 +276,17 @@ function normalizeLayer(ag: AgLayer, noted: Noted[], newId: () => number): Layer
   }
   const adjustment = ag.adjustment?.type;
   const rendered = adjustment && ADJUSTMENTS[adjustment as keyof typeof ADJUSTMENTS]?.level;
-  if (adjustment && rendered !== "exact") {
+  if (
+    ag.adjustment?.type === "photo filter" &&
+    ag.adjustment.color &&
+    !toSrgb(ag.adjustment.color)
+  ) {
+    // The filter draws nothing: its color is neither RGB nor Lab.
+    const color = ag.adjustment.color;
+    const space =
+      "c" in color ? "CMYK" : "h" in color ? "HSB" : "fr" in color ? "FRGB" : "grayscale";
+    warn(noted, "adjustment", "unsupported", "photo filter adjustment", id, `${space} color`);
+  } else if (adjustment && rendered !== "exact") {
     warn(noted, "adjustment", rendered ?? "unsupported", `${adjustment} adjustment`, id);
   }
   const smartObject = ag.placedLayer && smartObjectOf(ag.placedLayer);
@@ -396,10 +408,11 @@ function enabledEffects(effects: LayerEffectsInfo | undefined): string[] {
 }
 
 function hex(color: Color): string {
-  if (!("r" in color)) return "unknown";
-  return `#${[color.r, color.g, color.b]
+  const rgb = toSrgb(color);
+  if (!rgb) return "unknown";
+  return `#${rgb
     .map((v) =>
-      Math.round(Math.min(255, Math.max(0, v)))
+      Math.round(v * 255)
         .toString(16)
         .padStart(2, "0"),
     )

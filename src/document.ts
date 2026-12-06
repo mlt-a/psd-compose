@@ -1,10 +1,14 @@
-import { renderDocument } from "./composite/compose.ts";
-import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
-import type { Fit } from "./image-io.ts";
-import { createWarning, isHexColor } from "./psd/model.ts";
-import type { Layer, PsdDocument } from "./psd/model.ts";
+import { stat } from "node:fs/promises";
+import { composedAverage, coverageRows, movedPixels, renderDocument } from "./composite/compose.ts";
+import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from "./image-io.ts";
+import type { Fit, LoadedSource } from "./image-io.ts";
+import type { Placement } from "./placement.ts";
+import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
+import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
+import { solveColor } from "./match-color.ts";
+import type { Rgb } from "./match-color.ts";
 import { readPsdFile } from "./psd/read.ts";
 import {
   resolveFill,
@@ -14,10 +18,41 @@ import {
   smartObjects,
 } from "./psd/selector.ts";
 import { buildReport } from "./report.ts";
-import type { DocumentReport, Replacement } from "./report.ts";
+import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
 import { invalidateContent } from "./smart-object/content.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
+
+/** Texels per document pixel of an SVG placed larger than its content. */
+const SVG_OVERSAMPLE = 2;
+/** Largest side of a drawn SVG: its pyramid holds float RGBA. */
+const MAX_SVG_SIDE = 4096;
+
+/**
+ * How many times the content size an SVG is drawn, for its largest placement. Only an enlarged
+ * content gains: a reduced one is read from the mip pyramid, which a finer drawing does not
+ * sharpen. A whole number keeps the aspect of the content exactly.
+ */
+function svgScale(placed: Layer[], contentWidth: number, contentHeight: number): number {
+  const width = Math.round(contentWidth);
+  const height = Math.round(contentHeight);
+  const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
+  let ratio = 0;
+  for (const l of placed) {
+    const [a, b, c, d] = l.smartObject!.quad;
+    const across = Math.max(length(a, b), length(d, c)) / width;
+    const down = Math.max(length(a, d), length(b, c)) / height;
+    ratio = Math.max(ratio, across, down);
+  }
+  if (ratio <= 1) return 1;
+  const cap = Math.floor(MAX_SVG_SIDE / Math.max(width, height));
+  return Math.max(1, Math.min(Math.ceil(SVG_OVERSAMPLE * ratio), cap));
+}
+
+export interface ReplaceOptions {
+  fit?: Fit;
+  placement?: Placement;
+}
 
 export interface OpenOptions {
   /** File read by displace filters, when the PSD does not carry it. */
@@ -45,29 +80,36 @@ export class Document {
 
   /**
    * Replaces what a selector designates (see `resolveReplaceTarget`): the content of smart
-   * objects, or the color of a fill layer.
+   * objects, or the color of a fill layer. With a `placement`, the source (an image, not a
+   * color) is drawn in a wrapper SVG at the content size of each target, and `fit` has no effect.
    */
   async replace(
     selector: string,
     source: string | Uint8Array,
-    options: { fit?: Fit } = {},
+    options: ReplaceOptions = {},
   ): Promise<Replacement> {
     const targets = resolveReplaceTarget(this.psd, selector);
-    return targets[0]!.kind === "fill"
-      ? this.#recolor(selector, targets[0]!, source)
-      : this.#replaceContent(selector, targets, source, options);
+    if (targets[0]!.kind !== "fill")
+      return this.#replaceContent(selector, targets, source, options);
+    if (options.placement) {
+      throw new Error(
+        `Cannot place a logo on fill layer "${targets[0]!.name}": it takes a #rrggbb color`,
+      );
+    }
+    return this.#recolor(selector, targets[0]!, source);
   }
 
   /**
    * Replaces the content of the smart objects a selector designates (see `resolveSelector`: a
    * bare name shared by several smart objects designates the visible ones). The source is drawn
    * at the size of the content, so that the placement (perspective, mesh) applies to it as to the
-   * original. Layers that share a source change together: the result lists them all.
+   * original; an SVG at a whole multiple of it, see `svgScale`. Layers that share a source change
+   * together: the result lists them all.
    */
   async replaceSmartObject(
     selector: string,
     source: string | Uint8Array,
-    options: { fit?: Fit } = {},
+    options: ReplaceOptions = {},
   ): Promise<Replacement> {
     return this.#replaceContent(selector, resolveSelector(this.psd, selector), source, options);
   }
@@ -76,7 +118,7 @@ export class Document {
     selector: string,
     targets: Layer[],
     source: string | Uint8Array,
-    { fit = "contain" }: { fit?: Fit },
+    { fit = "contain", placement }: ReplaceOptions,
   ): Promise<Replacement> {
     // The stored pixels are the old content: a replacement would change nothing on screen.
     if (this.#storedPixels) {
@@ -92,15 +134,24 @@ export class Document {
       const why = unrenderable(l) ?? (unsized ? "its size is unknown" : undefined);
       if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
     }
-    const loaded = await loadSource(source);
+    // A placement is a wrapper SVG per content size: read the logo once.
+    const logo = placement && (await loadLogo(source));
+    const loaded = logo ? undefined : await loadSource(source);
+    const sources: LoadedSource[] = loaded ? [loaded] : [];
     // Draw every size before linking any: a failure must not leave the document half replaced.
     const bySize = new Map<string, Promise<Raster>>();
     const drawn = await Promise.all(
       [...contents].map(async ([sourceId, { contentWidth, contentHeight }]) => {
-        const width = Math.round(contentWidth);
-        const height = Math.round(contentHeight);
+        const placed = affected.filter((l) => l.smartObject!.sourceId === sourceId);
+        const content = logo
+          ? loadPlaced(logo, placement!, Math.round(contentWidth), Math.round(contentHeight))
+          : loaded!;
+        if (logo) sources.push(content);
+        const scale = content.svg ? svgScale(placed, contentWidth, contentHeight) : 1;
+        const width = Math.round(contentWidth) * scale;
+        const height = Math.round(contentHeight) * scale;
         const size = `${width}x${height}`;
-        if (!bySize.has(size)) bySize.set(size, rasterizeSource(loaded, width, height, fit));
+        if (!bySize.has(size)) bySize.set(size, rasterizeSource(content, width, height, fit));
         return [sourceId, await bySize.get(size)!] as const;
       }),
     );
@@ -119,7 +170,9 @@ export class Document {
           (w.code === "smart-object" || w.code === "embedded" || w.code === "source")
         ),
     );
-    for (const { level, feature, detail } of loaded.warnings) {
+    // Several content sizes read the same logo: one warning each.
+    const warnings = new Map(sources.flatMap((s) => s.warnings).map((w) => [JSON.stringify(w), w]));
+    for (const { level, feature, detail } of warnings.values()) {
       this.psd.warnings.push(createWarning("source", level, feature, targets[0]!, detail));
     }
     this.#raster = undefined;
@@ -150,8 +203,14 @@ export class Document {
     }
     const hex = typeof color === "string" ? color.trim().toLowerCase() : "";
     if (!isHexColor(hex)) {
+      const hint = typeof color === "string" ? missingHashHint(color) : undefined;
+      const text = typeof color === "string" ? color : "";
+      const given =
+        typeof color !== "string"
+          ? "a file"
+          : `"${text.length > 30 ? `${text.slice(0, 30)}...` : text}"`;
       throw new Error(
-        `Cannot recolor fill layer "${layer.name}": a fill layer takes a #rrggbb color`,
+        `Cannot recolor fill layer "${layer.name}": ${hint ?? `a fill layer takes a #rrggbb color, not ${given}`}`,
       );
     }
     layer.fill = { type: "color", color: hex };
@@ -163,6 +222,90 @@ export class Document {
     };
     this.#replacements.push(replacement);
     return replacement;
+  }
+
+  /**
+   * Replaces what a selector designates with the solid color `target`, adjusted until the
+   * composed average color of the visible layers it designates (see `composedAverage`, their
+   * coverages added together) is the target: a blend mode or the base under a clipped layer
+   * shifts what shows. Only the pixels the color reaches count: those that change between the
+   * first source and a probe source (what an opaque layer above hides does not). Each try renders
+   * only the rows where those layers show. When no source
+   * color reaches the target, the closest is kept, with a `notice` warning that names both.
+   * Replaces any earlier replacement of the selector and returns the source color and the
+   * composed color reached, `#rrggbb`. `undefined` when the layers show nowhere: the target is
+   * then the source, with a warning.
+   */
+  async matchColor(selector: string, target: string): Promise<MatchedColor | undefined> {
+    const wanted = target.trim().toLowerCase();
+    if (!isHexColor(wanted)) {
+      throw new Error(
+        `Cannot match "${target}": ${missingHashHint(target) ?? "a color is written #rrggbb"}`,
+      );
+    }
+    const layers = resolveReplaceTarget(this.psd, selector);
+    const known = this.#replacements.length;
+    const options = { storedPixels: this.#storedPixels };
+    let rows: [number, number] | undefined;
+    let current = "";
+    const use = async (source: Rgb) => {
+      current = toHex(source);
+      await this.replace(selector, current);
+    };
+    // The pixels the layers' color reaches, found once from the first source and a probe far
+    // from it: what an opaque layer above hides never moves and is not measured.
+    let moved: Uint8Array | undefined;
+    const solved = await solveColor(fromHex(wanted), async (source) => {
+      await use(source);
+      rows ??= coverageRows(this.psd, layers, options);
+      if (!rows) return undefined;
+      const render = () => renderDocument(this.psd, { ...options, rows });
+      const raster = render();
+      if (!moved) {
+        await use(source.map((v) => (v < 128 ? 255 : 0)) as Rgb);
+        moved = movedPixels(raster, render());
+        await use(source);
+      }
+      return composedAverage(this.psd, raster, layers, { ...options, rows, moved });
+    });
+    const code = "match-color";
+    this.psd.warnings = this.psd.warnings.filter(
+      (w) => !(w.code === code && layers.some((l) => l.id === w.layerId)),
+    );
+    if (!solved) {
+      this.#replacements.splice(known);
+      this.psd.warnings.push(
+        createWarning(
+          code,
+          "notice",
+          "color not matched",
+          layers[0]!,
+          "the layer shows nowhere or its color changes nothing",
+        ),
+      );
+      return undefined;
+    }
+    const source = toHex(solved.source);
+    if (source !== current) await use(solved.source);
+    const composed = toHex(solved.composed);
+    if (solved.composed.some((v, c) => Math.abs(v - fromHex(wanted)[c]!) > 1)) {
+      this.psd.warnings.push(
+        createWarning(
+          code,
+          "notice",
+          "color not matched",
+          layers[0]!,
+          `target ${wanted}, composed ${composed} from source ${source}`,
+        ),
+      );
+    }
+    // The tries are one replacement: the one the caller made, else the last of the tries.
+    const tries = this.#replacements.splice(known);
+    const replacement =
+      this.#replacements.findLast((r) => r.selector === selector) ?? tries.at(-1)!;
+    if (!this.#replacements.includes(replacement)) this.#replacements.push(replacement);
+    replacement.matched = { source, composed };
+    return replacement.matched;
   }
 
   /** Shows or hides any layer, group or not. A hidden group hides its children. */
@@ -202,14 +345,14 @@ export class Document {
    */
   async export(
     path: string,
-    { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width }: ExportOptions = {},
+    { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width, quality }: ExportOptions = {},
   ): Promise<ExportedFile> {
     // sharp writes an image to any extension: a PSD path would be overwritten with a PNG.
     if (/\.ps[bd]$/i.test(path)) throw new Error(`refusing to write an image over a PSD: ${path}`);
-    await writeImage(path, this.render(), { format, width });
+    await writeImage(path, this.render(), { format, width, quality });
     const outWidth = width ?? this.psd.width;
     const height = Math.round((this.psd.height * outWidth) / this.psd.width);
-    return { path, format, width: outWidth, height };
+    return { path, format, width: outWidth, height, outputBytes: (await stat(path)).size };
   }
 
   report(): DocumentReport {
@@ -219,9 +362,19 @@ export class Document {
   }
 }
 
+function toHex(rgb: readonly number[]): string {
+  return `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function fromHex(hex: string): Rgb {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
+}
+
 export interface ExportOptions {
   format?: "png" | "jpeg";
   width?: number;
+  /** JPEG quality, 1 to 100 (default 92). */
+  quality?: number;
 }
 
 export interface ExportedFile {
@@ -229,6 +382,7 @@ export interface ExportedFile {
   format: "png" | "jpeg";
   width: number;
   height: number;
+  outputBytes: number;
 }
 
 /**

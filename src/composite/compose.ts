@@ -34,6 +34,8 @@ interface DrawOptions {
 export interface ComposeOptions {
   /** Draw smart objects from the pixels Photoshop stored, not from their recomputed render. */
   storedPixels?: boolean;
+  /** Document rows `[from, to)` to compose: bands that do not overlap them are skipped, left empty. */
+  rows?: readonly [from: number, to: number];
 }
 
 interface Context {
@@ -61,12 +63,17 @@ export function composeBands(
     free: [],
   };
   for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
+    if (skipBand(options, y0, doc.height)) continue;
     const canvas = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
     if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
     else composeLayers(ctx, doc.layers, canvas);
     onBand(canvas);
     release(ctx, canvas);
   }
+}
+
+function skipBand({ rows }: ComposeOptions, y0: number, height: number): boolean {
+  return !!rows && (y0 + BAND_ROWS <= rows[0] || y0 >= rows[1] || y0 >= height);
 }
 
 export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): Raster {
@@ -77,6 +84,170 @@ export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): 
   };
   composeBands(doc, (band) => storeBand(band, raster), options);
   return raster;
+}
+
+/**
+ * Where `layer` shows, strip by strip: its own alpha (stored or rendered), its masks, its fill
+ * opacity, and the alpha of its clipping base when it is clipped, then the same masks and clipping
+ * base of each group above it. Not any opacity or blend mode.
+ * `coverage` holds `width * rows` values in 0..1, row after row from `y0`. Nothing is reported
+ * for a layer that is hidden (itself, a parent or a base), a group or an adjustment.
+ */
+export function layerCoverage(
+  doc: PsdDocument,
+  layer: Layer,
+  onBand: (coverage: Float32Array, y0: number, rows: number) => void,
+  options: ComposeOptions = {},
+): void {
+  const placement = locate(doc.layers, layer, [], true);
+  if (!placement?.visible || layer.children || adjustmentOf(layer)) return;
+  // The layer then each group above it, innermost first: each one's base shape when clipped.
+  const chain = [{ layer, siblings: placement.siblings }, ...placement.ancestors.toReversed()];
+  const bases: Layer[] = [];
+  for (const link of chain) {
+    if (!link.layer.clipping) continue;
+    const base = link.siblings
+      .slice(link.siblings.indexOf(link.layer) + 1)
+      .find((l) => !l.clipping);
+    if (!base?.visible) return;
+    bases.push(base);
+  }
+  const ctx: Context = {
+    doc,
+    storedPixels: !!options.storedPixels,
+    width: doc.width,
+    masks: new Map(),
+    free: [],
+  };
+  const source = layerSource(ctx, layer);
+  if (!source) return;
+  const masks = chain.flatMap((link) => maskOf(ctx, link.layer));
+  const row = new Float32Array(doc.width * 4);
+  for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
+    if (skipBand(options, y0, doc.height)) continue;
+    const rows = Math.min(BAND_ROWS, doc.height - y0);
+    const shapes = bases.map((base) => {
+      const shape = acquire(ctx, y0, rows);
+      drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
+      return shape;
+    });
+    const coverage = new Float32Array(doc.width * rows);
+    for (let r = 0; r < rows; r++) {
+      const span = source(y0 + r, row);
+      if (!span) continue;
+      const [xa, xb] = span;
+      for (const plane of masks) applyMask(plane, y0 + r, row, xa, xb);
+      for (let x = xa; x < xb; x++) {
+        let w = row[x * 4 + 3]!;
+        for (const shape of shapes) w *= shape.data[(r * doc.width + x) * 4 + 3]!;
+        coverage[r * doc.width + x] = w;
+      }
+    }
+    for (const shape of shapes) release(ctx, shape);
+    onBand(coverage, y0, rows);
+  }
+}
+
+/** Where `target` sits: its sibling list, the groups above it (outermost first), and visibility. */
+function locate(
+  layers: Layer[],
+  target: Layer,
+  ancestors: { layer: Layer; siblings: Layer[] }[],
+  visible: boolean,
+): { siblings: Layer[]; ancestors: typeof ancestors; visible: boolean } | undefined {
+  if (layers.includes(target)) {
+    return { siblings: layers, ancestors, visible: visible && target.visible };
+  }
+  for (const layer of layers) {
+    const found =
+      layer.children &&
+      locate(
+        layer.children,
+        target,
+        [...ancestors, { layer, siblings: layers }],
+        visible && layer.visible,
+      );
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Mean color (floats 0..255) of the final render `raster` weighted by the coverage of `layers`
+ * together, see `layerCoverage`. `undefined` when they show nowhere. With `options.rows`, the
+ * raster only needs those rows. With `options.moved` (see `movedPixels`), a pixel that is 0 there
+ * weighs nothing.
+ */
+export function composedAverage(
+  doc: PsdDocument,
+  raster: Raster,
+  layers: Layer | Layer[],
+  options: ComposeOptions & { moved?: Uint8Array } = {},
+): [number, number, number] | undefined {
+  const sum = [0, 0, 0];
+  let weight = 0;
+  for (const layer of Array.isArray(layers) ? layers : [layers]) {
+    layerCoverage(
+      doc,
+      layer,
+      (coverage, y0) => {
+        for (let i = 0; i < coverage.length; i++) {
+          const w = coverage[i]!;
+          if (w === 0 || options.moved?.[y0 * doc.width + i] === 0) continue;
+          const p = (y0 * doc.width + i) * 4;
+          for (let c = 0; c < 3; c++) sum[c] = sum[c]! + raster.data[p + c]! * w;
+          weight += w;
+        }
+      },
+      options,
+    );
+  }
+  return weight === 0 ? undefined : [sum[0]! / weight, sum[1]! / weight, sum[2]! / weight];
+}
+
+/**
+ * One byte per pixel, 1 where a channel of `a` and `b` differs by more than one level. Two
+ * renders that differ only by one source tell which pixels that source reaches: a pixel hidden
+ * by an opaque layer above never changes.
+ */
+export function movedPixels(a: Raster, b: Raster): Uint8Array {
+  const moved = new Uint8Array(a.width * a.height);
+  for (let i = 0; i < moved.length; i++) {
+    const p = i * 4;
+    for (let c = 0; c < 4; c++) {
+      if (Math.abs(a.data[p + c]! - b.data[p + c]!) > 1) {
+        moved[i] = 1;
+        break;
+      }
+    }
+  }
+  return moved;
+}
+
+/** The document rows `[from, to)` where any of `layers` has coverage, or `undefined` for none. */
+export function coverageRows(
+  doc: PsdDocument,
+  layers: Layer[],
+  options: ComposeOptions = {},
+): [from: number, to: number] | undefined {
+  let from = Infinity;
+  let to = -Infinity;
+  for (const layer of layers) {
+    layerCoverage(
+      doc,
+      layer,
+      (coverage, y0, rows) => {
+        for (let r = 0; r < rows; r++) {
+          const line = coverage.subarray(r * doc.width, (r + 1) * doc.width);
+          if (!line.some((w) => w > 0)) continue;
+          from = Math.min(from, y0 + r);
+          to = Math.max(to, y0 + r + 1);
+        }
+      },
+      options,
+    );
+  }
+  return from < to ? [from, to] : undefined;
 }
 
 /** A file without layers is only its flattened image. */

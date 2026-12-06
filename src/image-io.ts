@@ -102,6 +102,8 @@ export interface PlacedLogo {
   href: string;
   width: number;
   height: number;
+  /** What the logo's own source says: the wrapper that places it cannot see it. */
+  warnings: SourceWarning[];
 }
 
 /**
@@ -119,7 +121,7 @@ export async function loadLogo(source: string | Uint8Array): Promise<PlacedLogo>
   const href = isPath
     ? resolve(source)
     : `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
-  return { href, width: width!, height: height! };
+  return { href, width: width!, height: height!, warnings: loaded.warnings };
 }
 
 /** The SVG source that draws `logo` as `placement` says in a content of `width` x `height`. */
@@ -129,7 +131,8 @@ export function loadPlaced(
   width: number,
   height: number,
 ): LoadedSource {
-  return loadSvg(placementSvg(placement, logo, width, height), process.cwd());
+  const placed = loadSvg(placementSvg(placement, logo, width, height), process.cwd());
+  return { ...placed, warnings: [...logo.warnings, ...placed.warnings] };
 }
 
 /** Draws a loaded source at `width` by `height`. */

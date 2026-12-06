@@ -311,6 +311,22 @@ test("--strict exits 1 on an unsupported warning, after printing the warnings", 
   assert.equal(clean.status, 0);
 });
 
+test("a placed logo keeps the warnings of its own SVG, so --strict fails on them", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const svg = join(await mkdtemp(join(tmpdir(), "psd-compose-")), "logo.svg");
+  writeFileSync(
+    svg,
+    "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>x</text></svg>",
+  );
+  const placed = run("-i", psd, "-o", out, "--replace", `Logo=${svg}@0.5,0.5,w=0.4`, "--strict");
+  assert.equal(placed.status, 1);
+  assert.match(placed.stdout, /unsupported: SVG text/);
+});
+
 test("--strict applies to describing and --verify", async () => {
   const clean = await fixture();
   assert.equal(run("-i", clean, "--strict").status, 0);

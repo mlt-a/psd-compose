@@ -144,6 +144,18 @@ test("a photo filter is reported as approximate, not unsupported", () => {
   assert.ok(!warnings.some((w) => w.message.includes("unsupported: photo filter")));
 });
 
+test("a photo filter with a color that is neither RGB nor Lab is unsupported, naming the space", () => {
+  const { warnings } = photoFilterDoc({ c: 0, m: 50, y: 100, k: 0 } as never, false);
+  assert.ok(
+    warnings.some(
+      (w) =>
+        w.message.includes("unsupported: photo filter adjustment") &&
+        w.message.includes("CMYK color"),
+    ),
+  );
+  assert.ok(!warnings.some((w) => w.message.includes("approximate: photo filter")));
+});
+
 const adjusted = (backdrop: [number, number, number], adjustment: object) =>
   firstPixel(
     fixtureDocument(

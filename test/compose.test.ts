@@ -184,3 +184,15 @@ test("rows on both sides of a band boundary compose the same", () => {
   near(at(257), [255, 0, 0, 255]);
   near(at(258), [200, 200, 200, 255]);
 });
+
+test("rows limit the bands that are composed", () => {
+  const doc = fixtureDocument([solidLayer("Red", [255, 0, 0, 255], {}, 300)], 300);
+  const rows = renderDocument(doc, { rows: [260, 300] });
+  const full = renderDocument(doc);
+  const at = (raster: typeof rows, y: number) => [
+    ...raster.data.subarray(y * 300 * 4, y * 300 * 4 + 4),
+  ];
+  assert.deepEqual(at(rows, 5), [0, 0, 0, 0]);
+  assert.deepEqual(at(rows, 280), at(full, 280));
+  assert.deepEqual(at(full, 280), [255, 0, 0, 255]);
+});

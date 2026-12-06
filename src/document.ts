@@ -1,11 +1,13 @@
 import { stat } from "node:fs/promises";
-import { renderDocument } from "./composite/compose.ts";
+import { composedAverage, coverageRows, renderDocument } from "./composite/compose.ts";
 import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
 import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
+import { solveColor } from "./match-color.ts";
+import type { Rgb } from "./match-color.ts";
 import { readPsdFile } from "./psd/read.ts";
 import {
   resolveFill,
@@ -15,7 +17,7 @@ import {
   smartObjects,
 } from "./psd/selector.ts";
 import { buildReport } from "./report.ts";
-import type { DocumentReport, Replacement } from "./report.ts";
+import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
 import { invalidateContent } from "./smart-object/content.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
@@ -201,6 +203,73 @@ export class Document {
     return replacement;
   }
 
+  /**
+   * Replaces what a selector designates with the solid color `target`, adjusted until the
+   * composed average color of the visible layers it designates (see `composedAverage`, their
+   * coverages added together) is the target: a blend mode or the base under a clipped layer
+   * shifts what shows. Each try renders only the rows where those layers show. When no source
+   * color reaches the target, the closest is kept, with a `notice` warning that names both.
+   * Replaces any earlier replacement of the selector and returns the source color and the
+   * composed color reached, `#rrggbb`. `undefined` when the layers show nowhere: the target is
+   * then the source, with a warning.
+   */
+  async matchColor(selector: string, target: string): Promise<MatchedColor | undefined> {
+    const wanted = target.trim().toLowerCase();
+    if (!isHexColor(wanted)) {
+      throw new Error(
+        `Cannot match "${target}": ${missingHashHint(target) ?? "a color is written #rrggbb"}`,
+      );
+    }
+    const layers = resolveReplaceTarget(this.psd, selector);
+    const known = this.#replacements.length;
+    const options = { storedPixels: this.#storedPixels };
+    let rows: [number, number] | undefined;
+    let current = "";
+    const use = async (source: Rgb) => {
+      current = toHex(source);
+      await this.replace(selector, current);
+    };
+    const solved = await solveColor(fromHex(wanted), async (source) => {
+      await use(source);
+      rows ??= coverageRows(this.psd, layers, options);
+      if (!rows) return undefined;
+      const raster = renderDocument(this.psd, { ...options, rows });
+      return composedAverage(this.psd, raster, layers, { ...options, rows });
+    });
+    const code = "match-color";
+    this.psd.warnings = this.psd.warnings.filter(
+      (w) => !(w.code === code && layers.some((l) => l.id === w.layerId)),
+    );
+    if (!solved) {
+      this.#replacements.splice(known);
+      this.psd.warnings.push(
+        createWarning(code, "notice", "color not matched", layers[0]!, "the layer shows nowhere"),
+      );
+      return undefined;
+    }
+    const source = toHex(solved.source);
+    if (source !== current) await use(solved.source);
+    const composed = toHex(solved.composed);
+    if (solved.composed.some((v, c) => Math.abs(v - fromHex(wanted)[c]!) > 1)) {
+      this.psd.warnings.push(
+        createWarning(
+          code,
+          "notice",
+          "color not matched",
+          layers[0]!,
+          `target ${wanted}, composed ${composed} from source ${source}`,
+        ),
+      );
+    }
+    // The tries are one replacement: the one the caller made, else the last of the tries.
+    const tries = this.#replacements.splice(known);
+    const replacement =
+      this.#replacements.findLast((r) => r.selector === selector) ?? tries.at(-1)!;
+    if (!this.#replacements.includes(replacement)) this.#replacements.push(replacement);
+    replacement.matched = { source, composed };
+    return replacement.matched;
+  }
+
   /** Shows or hides any layer, group or not. A hidden group hides its children. */
   setVisible(selector: string, visible: boolean): void {
     resolveLayer(this.psd, selector).visible = visible;
@@ -253,6 +322,14 @@ export class Document {
       storedPixels: this.#storedPixels,
     });
   }
+}
+
+function toHex(rgb: readonly number[]): string {
+  return `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
+}
+
+function fromHex(hex: string): Rgb {
+  return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)) as Rgb;
 }
 
 export interface ExportOptions {

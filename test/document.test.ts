@@ -8,7 +8,14 @@ import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
 import { SelectorError } from "../src/psd/selector.ts";
 import { decodedImage } from "../src/psd/pixels.ts";
-import { fillLayer, guid, pixel, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
+import {
+  fillLayer,
+  guid,
+  pixel,
+  solidLayer,
+  texturedLayer,
+  writeFixture,
+} from "./fixtures/synthetic.ts";
 
 const WHITE: [number, number, number, number] = [255, 255, 255, 255];
 
@@ -443,4 +450,96 @@ test("a recolor is refused when stored pixels are drawn", async () => {
   ]);
   const doc = await Document.open(path, { storedPixels: true });
   assert.throws(() => doc.setFillColor("Tint", "#00ff00"), /stored pixels/);
+});
+
+/** `#rrggbb` as numbers. */
+function channels(hex: string | undefined): number[] {
+  assert.match(hex ?? "", /^#[0-9a-f]{6}$/);
+  return [1, 3, 5].map((i) => parseInt(hex!.slice(i, i + 2), 16));
+}
+
+function assertWithin(actual: number[], expected: number[], tolerance: number) {
+  assert.ok(
+    actual.every((v, i) => Math.abs(v - expected[i]!) <= tolerance),
+    `${actual} is not within ${tolerance} of ${expected}`,
+  );
+}
+
+test("matchColor makes a linear burn layer clipped on a textured base compose to the target", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Shirt"),
+      { ...placed("Design", guid(1), [8, 8, 56, 56]), blendMode: "linear burn", clipping: true },
+    ]),
+  );
+  const target = "#645a50";
+  await doc.replace("Design", target);
+  const naive = channels(doc.report().smartObjects[0]?.composedAverageColor);
+  assert.ok(
+    naive.some((v, i) => Math.abs(v - channels(target)[i]!) > 20),
+    `${naive}`,
+  );
+
+  const matched = await doc.matchColor("Design", target);
+  const report = doc.report();
+  assertWithin(channels(matched?.composed), channels(target), 1);
+  assertWithin(channels(report.smartObjects[0]?.composedAverageColor), channels(target), 1);
+  assert.notEqual(matched?.source, target);
+  assert.deepEqual(
+    report.replacements.map((r) => r.matched),
+    [matched],
+  );
+  assert.deepEqual(
+    report.warnings.filter((w) => w.code === "match-color"),
+    [],
+  );
+});
+
+test("matchColor reaches the target of a multiply fill layer under a mask", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [255, 255, 255], {
+        blendMode: "multiply",
+        mask: { rect: [0, 0, 32, 64], value: 255, defaultColor: 0 },
+      }),
+    ]),
+  );
+  const matched = await doc.matchColor("Tint", "#706050");
+  assertWithin(channels(doc.report().fills[0]?.composedAverageColor), [0x70, 0x60, 0x50], 1);
+  assertWithin(channels(matched?.composed), [0x70, 0x60, 0x50], 1);
+  assert.equal(doc.report().replacements.length, 1);
+});
+
+test("matchColor keeps the closest color and warns when the target is out of reach", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      fillLayer("Tint", [10, 10, 10], { blendMode: "multiply" }),
+    ]),
+  );
+  const matched = await doc.matchColor("Tint", "#ffffff");
+  assert.equal(matched?.source, "#ffffff");
+  const [warning] = doc.report().warnings.filter((w) => w.code === "match-color");
+  assert.equal(warning?.level, "notice");
+  assert.match(warning?.message ?? "", /target #ffffff, composed #[0-9a-f]{6} from source #ffffff/);
+  assert.notEqual(matched?.composed, "#ffffff");
+  // Matching again does not stack the warnings.
+  await doc.matchColor("Tint", "#ffffff");
+  assert.equal(doc.report().warnings.filter((w) => w.code === "match-color").length, 1);
+});
+
+test("matchColor on a layer that shows nowhere warns and returns nothing", async () => {
+  const doc = await Document.open(
+    await writeFixture([
+      texturedLayer("Base"),
+      { ...fillLayer("Tint", [10, 10, 10]), hidden: true },
+    ]),
+  );
+  assert.equal(await doc.matchColor("Tint", "#808080"), undefined);
+  assert.match(
+    doc.report().warnings.find((w) => w.code === "match-color")?.message ?? "",
+    /shows nowhere/,
+  );
+  await assert.rejects(doc.matchColor("Tint", "808080"), /looks like a color: write "#808080"/);
 });

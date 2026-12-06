@@ -18,6 +18,9 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --replace "<layer>=<source>"
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
+      --match-color        Adjust each --replace with a #rrggbb color until the layer composes
+                           to that color (its mean color under the layer's coverage), whatever
+                           its blend mode: up to 6 renders per color
       --hide <layer>       Hide a layer (repeatable, applied before the replacements)
       --hide-covers        Hide the layers a "cover" warning names ("Delete this layer"),
                            before --hide and --replace
@@ -57,6 +60,7 @@ const OPTIONS = {
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
   "hide-covers": { type: "boolean" },
+  "match-color": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
   quality: { type: "string" },
@@ -131,6 +135,7 @@ async function main(argv: string[]): Promise<number> {
       values.replace && "--replace",
       values.hide && "--hide",
       values["hide-covers"] && "--hide-covers",
+      values["match-color"] && "--match-color",
       values.fit !== undefined && "--fit",
       values.width !== undefined && "--width",
       values.quality !== undefined && "--quality",
@@ -190,6 +195,10 @@ async function main(argv: string[]): Promise<number> {
     }
     return [spec.slice(0, at), spec.slice(at + 1)] as const;
   });
+  const colors = replacements.filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
+  if (values["match-color"] && colors.length === 0) {
+    throw new UsageError("--match-color needs a --replace with a #rrggbb color");
+  }
   const doc = await Document.open(input, {
     displacementMap: values["displacement-map"],
     storedPixels: values["stored-pixels"],
@@ -201,6 +210,19 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replace(selector, source, { fit });
   }
+  const matches: string[] = [];
+  if (values["match-color"]) {
+    for (const [selector, target] of colors) {
+      // Once every replacement is in: a color can depend on what the others draw.
+      // oxlint-disable-next-line no-await-in-loop
+      const matched = await doc.matchColor(selector, target);
+      if (matched) {
+        matches.push(
+          `matched "${selector}": source ${matched.source} gives ${matched.composed} (target ${target.trim().toLowerCase()})`,
+        );
+      }
+    }
+  }
   const written = await doc.export(output, { width, quality });
   const report = doc.report();
   process.stdout.write(
@@ -209,6 +231,7 @@ async function main(argv: string[]): Promise<number> {
       : `${[
           `wrote ${written.path} (${written.width}x${written.height})`,
           ...hiddenNotes(doc.psd, report.replacements),
+          ...matches,
           ...warningLines(report.warnings),
         ].join("\n")}\n`,
   );

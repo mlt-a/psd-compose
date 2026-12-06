@@ -68,6 +68,7 @@ psd-compose -i mockup.psd -o out.png \
 - `--hide-covers`: hides the opaque instruction layers on top. See below.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
+- `--match-color`: a color placed through a blend mode does not come out as given (a `linear burn` layer over a photo shifts it). With this flag, every `--replace` whose value is a `#rrggbb` color becomes a target: the source color is adjusted until the composed average color of that layer (the `composedAverageColor` below: the mean of the render weighted by where the layer shows) equals the target. It does not make each pixel equal the target: on a textured base only the mean matches. A name that targets several layers is measured on the visible ones together. Cost: one render of the rows the layer covers per try, up to 6 tries (usually 2 to 4), after the other replacements. Text output adds `matched "Design": source #fceacb gives #e9dcc3 (target #e9dcc3)`; the matching `replacements[]` entry gets `matched: { source, composed }`, both `#rrggbb`. A target that no source reaches (a channel stuck at 0 or 255) keeps the closest color and adds a `notice` warning (`code: "match-color"`) that names the target and the color reached. Needs a color `--replace` and `-o`.
 - `--quality N`: JPEG quality, an integer from 1 to 100 (default 92). Only for a `.jpg` output.
 - `--strict`: exits 1 when a warning of level `unsupported` remains. The warnings are still printed. It also applies when describing and to `--verify`.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
@@ -77,7 +78,7 @@ Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). Th
 
 `--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
-`--replace`, `--hide`, `--hide-covers`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
+`--replace`, `--hide`, `--hide-covers`, `--match-color`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
 ### Verify: `psd-compose -i <psd> --verify [--json]`
 

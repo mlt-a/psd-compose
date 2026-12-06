@@ -47,11 +47,21 @@ export interface SmartObjectSummary {
   renderScale?: number;
 }
 
+/** The result of `Document.matchColor`, both `#rrggbb`. */
+export interface MatchedColor {
+  /** The color the layer is filled with. */
+  source: string;
+  /** The mean color of the render under the layer's coverage with that source. */
+  composed: string;
+}
+
 export interface Replacement {
   /** The selector given by the caller. */
   selector: string;
   /** Every smart object that now shows the new content: layers that share a source change together. */
   affectedLayers: { id: number; selector: string }[];
+  /** Present when the color was adjusted to compose to the target (`--match-color`). */
+  matched?: MatchedColor;
 }
 
 /** What describing (`--json`) and rendering both report, in the same shape. */

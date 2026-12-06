@@ -22,6 +22,6 @@ Headless PSD editor for agents: a CLI over the `Document` operations.
 - A cylinder warp is one projection lattice: no adjacent patches across the width, no zero-width patch, nothing drawn behind the silhouette. The vertical Bezier cage of each column stays. See `docs/fidelity.md`.
 - ag-psd in Node has no canvas: read with `useImageData: true` and `skipThumbnail: true`, and import `src/psd/ag-runtime.ts` before using ag-psd (pixel reads fail without it).
 
-## Finition
+## Check
 
-- Vérifier : pnpm check
+- `pnpm check`: format, typecheck, lint and tests.

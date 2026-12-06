@@ -9,15 +9,20 @@ Headless PSD editor for agents. Replace a smart object in a mock-up with an SVG 
 
 ## Install
 
-From a clone, until the package is published to npm:
+```sh
+npm install -g @mlt-a/psd-compose
+psd-compose -i mockup.psd
+```
+
+Requires Node 22.18 or later.
+
+From a clone:
 
 ```sh
 pnpm install
 pnpm build
 node dist/cli.js -i mockup.psd
 ```
-
-Requires Node 22.18 or later. Once published: `npm install -g @mlt-a/psd-compose`, then run `psd-compose`.
 
 ## Usage
 

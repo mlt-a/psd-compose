@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { CreateRaw } from "sharp";
-import { isHexColor } from "./psd/model.ts";
+import { isHexColor, missingHashHint } from "./psd/model.ts";
 import type { WarningLevel } from "./psd/model.ts";
 import type { Raster } from "./raster/buffer.ts";
 
@@ -18,14 +18,14 @@ function rawImage(raster: Raster, width?: number) {
 export async function writeImage(
   path: string,
   raster: Raster,
-  { format, width }: { format: "png" | "jpeg"; width?: number },
+  { format, width, quality = 92 }: { format: "png" | "jpeg"; width?: number; quality?: number },
 ): Promise<void> {
   const image = rawImage(raster, width);
   if (format === "png") await image.png().toFile(path);
   else
     await image
       .flatten({ background: "#ffffff" })
-      .jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
+      .jpeg({ quality, chromaSubsampling: "4:4:4" })
       .toFile(path);
 }
 
@@ -82,6 +82,8 @@ export async function loadSource(source: string | Uint8Array): Promise<LoadedSou
     return { color: source.trim(), warnings: [] };
   }
   const path = typeof source === "string" && !source.trimStart().startsWith("<") ? source : "";
+  const hint = path && !existsSync(path) ? missingHashHint(path) : undefined;
+  if (hint) throw new Error(hint);
   const bytes =
     typeof source !== "string" ? source : path ? await readFile(path) : Buffer.from(source);
   const format = sniffFormat(bytes);

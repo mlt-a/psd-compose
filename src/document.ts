@@ -1,7 +1,7 @@
 import { renderDocument } from "./composite/compose.ts";
 import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
-import { createWarning, isHexColor } from "./psd/model.ts";
+import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
 import type { Layer, PsdDocument } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
@@ -150,8 +150,14 @@ export class Document {
     }
     const hex = typeof color === "string" ? color.trim().toLowerCase() : "";
     if (!isHexColor(hex)) {
+      const hint = typeof color === "string" ? missingHashHint(color) : undefined;
+      const text = typeof color === "string" ? color : "";
+      const given =
+        typeof color !== "string"
+          ? "a file"
+          : `"${text.length > 30 ? `${text.slice(0, 30)}...` : text}"`;
       throw new Error(
-        `Cannot recolor fill layer "${layer.name}": a fill layer takes a #rrggbb color`,
+        `Cannot recolor fill layer "${layer.name}": ${hint ?? `a fill layer takes a #rrggbb color, not ${given}`}`,
       );
     }
     layer.fill = { type: "color", color: hex };
@@ -202,11 +208,11 @@ export class Document {
    */
   async export(
     path: string,
-    { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width }: ExportOptions = {},
+    { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width, quality }: ExportOptions = {},
   ): Promise<ExportedFile> {
     // sharp writes an image to any extension: a PSD path would be overwritten with a PNG.
     if (/\.ps[bd]$/i.test(path)) throw new Error(`refusing to write an image over a PSD: ${path}`);
-    await writeImage(path, this.render(), { format, width });
+    await writeImage(path, this.render(), { format, width, quality });
     const outWidth = width ?? this.psd.width;
     const height = Math.round((this.psd.height * outWidth) / this.psd.width);
     return { path, format, width: outWidth, height };
@@ -222,6 +228,8 @@ export class Document {
 export interface ExportOptions {
   format?: "png" | "jpeg";
   width?: number;
+  /** JPEG quality, 1 to 100 (default 92). */
+  quality?: number;
 }
 
 export interface ExportedFile {

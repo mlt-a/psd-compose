@@ -227,3 +227,95 @@ test("--replace refuses a file or SVG text on a fill layer, and lists the target
   assert.equal(status, 1);
   assert.match(stderr, /Smart objects: "Logo" \(id:\d+\)\. Fill layers: "Tint" \(id:\d+\)/);
 });
+
+test("a color without # gets a hint, on a fill layer and on a smart object", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    fillLayer("Tint", [255, 0, 0]),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  for (const target of ["Tint", "Logo"]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--replace", `${target}=a8b693`);
+    assert.equal(status, 1, target);
+    assert.match(stderr, /"a8b693" looks like a color: write "#a8b693"/, target);
+  }
+  const { stderr } = run("-i", psd, "-o", out, "--replace", "Tint=logo.svg");
+  assert.match(stderr, /takes a #rrggbb color, not "logo.svg"/);
+});
+
+test("the JSON report rounds the quad to 2 decimals", async () => {
+  const psd = await writeFixture([
+    smartObjectLayer("Logo", { sourceId: guid(1), x: 0.1 + 0.2, warpStyle: "none" }),
+  ]);
+  const { stdout } = run("-i", psd, "--json");
+  for (const [x, y] of JSON.parse(stdout).smartObjects[0].quad) {
+    assert.equal(x, Math.round(x * 100) / 100);
+    assert.equal(y, Math.round(y * 100) / 100);
+  }
+  assert.doesNotMatch(stdout, /\d\.\d{3,}/);
+});
+
+test("--quality sets the JPEG quality and is refused elsewhere", async () => {
+  const psd = await fixture();
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
+  const size = (name: string, ...extra: string[]) => {
+    const out = join(dir, name);
+    assert.equal(run("-i", psd, "-o", out, ...extra).status, 0);
+    return readFileSync(out).length;
+  };
+  assert.ok(size("low.jpg", "--quality", "5") < size("high.jpg", "--quality", "100"));
+
+  const out = join(dir, "q.jpg");
+  for (const bad of ["0", "101", "1.5", "abc"]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--quality", bad);
+    assert.equal(status, 2, bad);
+    assert.match(stderr, /--quality must be an integer from 1 to 100/);
+  }
+  const png = run("-i", psd, "-o", join(dir, "q.png"), "--quality", "80");
+  assert.equal(png.status, 2);
+  assert.match(png.stderr, /--quality needs a \.jpg output/);
+  const none = run("-i", psd, "--quality", "80");
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /--quality needs -o/);
+});
+
+test("--strict exits 1 on an unsupported warning, after printing the warnings", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const svg = "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>x</text></svg>";
+  const warns = (json: string) =>
+    JSON.parse(json).warnings.some((w: { level: string }) => w.level === "unsupported");
+
+  const plain = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--json");
+  assert.equal(plain.status, 0);
+  assert.ok(warns(plain.stdout));
+
+  const strict = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--json", "--strict");
+  assert.equal(strict.status, 1);
+  assert.ok(warns(strict.stdout));
+  const text = run("-i", psd, "-o", out, "--replace", `Logo=${svg}`, "--strict");
+  assert.equal(text.status, 1);
+  assert.match(text.stdout, /unsupported: SVG text/);
+
+  const clean = run("-i", psd, "-o", out, "--replace", "Logo=#ff0000", "--strict");
+  assert.equal(clean.status, 0);
+});
+
+test("--strict applies to describing and --verify", async () => {
+  const clean = await fixture();
+  assert.equal(run("-i", clean, "--strict").status, 0);
+  assert.equal(run("-i", clean, "--verify", "--strict").status, 0);
+
+  const psd = await writeFixture([
+    { ...pixelLayer("Odd"), effects: { dropShadow: [{ enabled: true }] } },
+  ]);
+  const described = run("-i", psd, "--strict");
+  assert.match(described.stdout, /unsupported/);
+  assert.equal(described.status, 1);
+  assert.equal(run("-i", psd, "--verify", "--strict").status, 1);
+  assert.equal(run("-i", psd).status, 0);
+});

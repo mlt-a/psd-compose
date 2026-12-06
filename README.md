@@ -54,7 +54,7 @@ A name shared by several layers is an error that lists them, with one exception.
 
 ### Render: `psd-compose -i <psd> -o <file> [options]`
 
-Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
+Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92 unless `--quality` says otherwise, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
 psd-compose -i mockup.psd -o out.png \
@@ -68,6 +68,8 @@ psd-compose -i mockup.psd -o out.png \
 - `--hide-covers`: hides the opaque instruction layers on top. See below.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
+- `--quality N`: JPEG quality, an integer from 1 to 100 (default 92). Only for a `.jpg` output.
+- `--strict`: exits 1 when a warning of level `unsupported` remains. The warnings are still printed. It also applies when describing and to `--verify`.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
 - `--displacement-map <file>`: the map of a displace filter, when the PSD does not carry it.
 
@@ -75,7 +77,7 @@ Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). Th
 
 `--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
-`--replace`, `--hide`, `--hide-covers`, `--fit` and `--width` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
+`--replace`, `--hide`, `--hide-covers`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
 ### Verify: `psd-compose -i <psd> --verify [--json]`
 
@@ -84,7 +86,7 @@ Measures how close the render is to what Photoshop stored in the file, and ends 
 ### Exit codes
 
 - `0`: success. A fidelity verdict that fails does not change it.
-- `1`: runtime error (unreadable file, ambiguous selector, refused replacement or recolor).
+- `1`: runtime error (unreadable file, ambiguous selector, refused replacement or recolor), or an `unsupported` warning with `--strict`.
 - `2`: usage error. The message and the usage go to stderr.
 
 ## For agents

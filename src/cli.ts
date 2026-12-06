@@ -22,11 +22,14 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --fit contain|cover|stretch
                            How a replacement fills the content (default: contain)
       --width <n>          Resize the output to n pixels wide, ratio kept
+      --quality <1-100>    JPEG quality (default: 92), for a .jpg output
       --verify             Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
       --stored-pixels      Draw the pixels Photoshop stored, not the recomputed smart objects
       --displacement-map <file>
                            Map for a displace filter (a PSD, PNG or JPEG file)
+      --strict             Exit 1 when an "unsupported" warning remains (the warnings are
+                           still printed)
       --json               Print the report as JSON on stdout
   -h, --help               Show this help
       --version            Show the version
@@ -41,7 +44,7 @@ object wins over a fill layer with the same name.
 A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
 --displacement-map.
 
-Exit codes: 0 success, 1 runtime error, 2 usage error.
+Exit codes: 0 success, 1 runtime error or --strict failure, 2 usage error.
 `;
 
 class UsageError extends Error {}
@@ -54,6 +57,8 @@ const OPTIONS = {
   "hide-covers": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
+  quality: { type: "string" },
+  strict: { type: "boolean" },
   verify: { type: "boolean" },
   "stored-pixels": { type: "boolean" },
   "displacement-map": { type: "string" },
@@ -64,6 +69,10 @@ const OPTIONS = {
 
 function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function failsStrict(strict: boolean | undefined, warnings: Warning[]): number {
+  return strict && warnings.some((w) => w.level === "unsupported") ? 1 : 0;
 }
 
 function warningLines(warnings: Warning[]): string[] {
@@ -108,6 +117,7 @@ async function main(argv: string[]): Promise<number> {
       values["hide-covers"] && "--hide-covers",
       values.fit !== undefined && "--fit",
       values.width !== undefined && "--width",
+      values.quality !== undefined && "--quality",
     ].filter(Boolean);
     if (needsOutput.length > 0) {
       const options = needsOutput.join(", ");
@@ -133,18 +143,25 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(
       values.json ? json({ ...result, layers }) : `${formatVerify(result, layers)}\n`,
     );
-    return 0;
+    return failsStrict(values.strict, doc.warnings);
   }
 
   if (!render) {
     const { psd, report } = await inspectFile(input);
     process.stdout.write(values.json ? json(report) : `${formatInspect(psd, report.warnings)}\n`);
-    return 0;
+    return failsStrict(values.strict, report.warnings);
   }
 
   const width = values.width === undefined ? undefined : Number(values.width);
   if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
     throw new UsageError("--width must be a positive integer");
+  }
+  const quality = values.quality === undefined ? undefined : Number(values.quality);
+  if (values.quality !== undefined) {
+    if (!(/^\d+$/.test(values.quality) && quality! >= 1 && quality! <= 100)) {
+      throw new UsageError("--quality must be an integer from 1 to 100");
+    }
+    if (!/\.jpe?g$/i.test(output)) throw new UsageError("--quality needs a .jpg output");
   }
   const fit = values.fit ?? "contain";
   if (fit !== "contain" && fit !== "cover" && fit !== "stretch") {
@@ -168,14 +185,14 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replace(selector, source, { fit });
   }
-  const written = await doc.export(output, { width });
+  const written = await doc.export(output, { width, quality });
   const report = doc.report();
   process.stdout.write(
     values.json
       ? json({ file: written, ...report })
       : `${[`wrote ${written.path} (${written.width}x${written.height})`, ...warningLines(report.warnings)].join("\n")}\n`,
   );
-  return 0;
+  return failsStrict(values.strict, report.warnings);
 }
 
 main(process.argv.slice(2)).then(

@@ -79,9 +79,9 @@ export function buildReport(
         selector: layer.selector ?? `id:${layer.id}`,
         id: layer.id,
         visible: layer.visible,
-        quad: smart.quad,
-        contentWidth: smart.contentWidth,
-        contentHeight: smart.contentHeight,
+        quad: roundQuad(smart.quad),
+        contentWidth: round(smart.contentWidth),
+        contentHeight: round(smart.contentHeight),
         warp: smart.warp.style,
         filters: smart.filters.filter((f) => f.enabled).map((f) => f.type),
         replaceable: reason === undefined,
@@ -210,8 +210,8 @@ function details(layer: Layer): string[] {
   const smart = layer.smartObject;
   if (smart) {
     lines.push(`selector: ${layer.selector}`);
-    lines.push(`quad: ${smart.quad.map(([x, y]) => `(${round(x)}, ${round(y)})`).join(" ")}`);
-    lines.push(`content: ${smart.contentWidth}x${smart.contentHeight}`);
+    lines.push(`quad: ${smart.quad.map(([x, y]) => `(${round(x, 1)}, ${round(y, 1)})`).join(" ")}`);
+    lines.push(`content: ${round(smart.contentWidth)}x${round(smart.contentHeight)}`);
     const mesh = smart.warp.meshPoints ? ` (${smart.warp.meshPoints} mesh points)` : "";
     lines.push(`warp: ${smart.warp.style}${mesh}`);
     if (smart.filters.length > 0) {
@@ -230,8 +230,15 @@ function box(b: Bounds): string {
   return `[${b.left},${b.top} ${b.right - b.left}x${b.bottom - b.top}]`;
 }
 
-function round(n: number): number {
-  return Math.round(n * 10) / 10;
+function roundQuad(quad: Quad): Quad {
+  const point = ([x, y]: Quad[number]) => [round(x), round(y)] as const;
+  return [point(quad[0]), point(quad[1]), point(quad[2]), point(quad[3])];
+}
+
+/** Rounds to `digits` decimals: the report shows `1791`, not `1790.9999999999998`. */
+function round(n: number, digits = 2): number {
+  const scale = 10 ** digits;
+  return Math.round(n * scale) / scale;
 }
 
 function maskLabel(mask: NonNullable<Layer["mask"]>): string {

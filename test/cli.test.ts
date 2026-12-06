@@ -61,6 +61,7 @@ test("--replace, --hide and --width without -o are usage errors", async () => {
   for (const option of [
     ["--replace", "Logo=#ff0000"],
     ["--hide", "Logo"],
+    ["--hide-covers"],
     ["--width", "32"],
   ]) {
     const { status, stderr } = calque("-i", psd, ...option);
@@ -73,6 +74,7 @@ test("--hide, --replace, --fit and --width with --verify get a dedicated usage e
   const psd = await fixture();
   for (const option of [
     ["--hide", "Logo"],
+    ["--hide-covers"],
     ["--replace", "Logo=#ff0000"],
     ["--fit", "cover"],
     ["--width", "32"],
@@ -82,6 +84,26 @@ test("--hide, --replace, --fit and --width with --verify get a dedicated usage e
     assert.match(stderr, /cannot be combined with --verify/);
     assert.doesNotMatch(stderr, /needs -o/);
   }
+});
+
+test("--hide-covers hides the covering layers, and nothing is hidden without it", async () => {
+  const psd = await writeFixture([
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+    pixelLayer("Delete this layer"),
+  ]);
+  const out = await outPath();
+  const plain = calque("-i", psd, "-o", out, "--json");
+  const before = JSON.parse(plain.stdout);
+  assert.deepEqual(before.hiddenCovers, []);
+  assert.ok(before.warnings.some((w: { code: string }) => w.code === "cover"));
+  assert.equal(before.layers[0].visible, true);
+
+  const { status, stdout } = calque("-i", psd, "-o", out, "--hide-covers", "--json");
+  assert.equal(status, 0);
+  const after = JSON.parse(stdout);
+  assert.deepEqual(after.hiddenCovers, [before.layers[0].id]);
+  assert.ok(!after.warnings.some((w: { code: string }) => w.code === "cover"));
+  assert.deepEqual([after.layers[0].name, after.layers[0].visible], ["Delete this layer", false]);
 });
 
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {

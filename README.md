@@ -51,7 +51,8 @@ calque -i mockup.psd -o out.png \
 
 - `--replace "<smart object>=<source>"`: repeatable. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
 - `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
-- `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`code: "cover"`, with the layer `id`) and never hides it for you.
+- `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`code: "cover"`, with the layer `id`) and never hides it unless you ask.
+- `--hide-covers`: hides every layer a `cover` warning names, in one command. Off by default. A warning names one layer at a time, so it repeats until none is left (hiding one instruction layer can uncover another). A smart object or a fill layer is never hidden: it is what `--replace` targets, and its warning stays. The report lists the ids in `hiddenCovers`.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
@@ -61,9 +62,9 @@ A `--replace` selector names a smart object first, then a fill layer. A name sha
 
 A name shared by several smart objects replaces the visible ones. If none is visible, it is an error that lists the candidates: pick one with `name#n` or `id:<n>`. A name shared by several fill layers is always an error. `--hide` stays strict: a name shared by several layers is an error.
 
-All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
+`--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
-`--replace`, `--hide`, `--fit` and `--width` without `-o` are usage errors: they would do nothing.
+`--replace`, `--hide`, `--hide-covers`, `--fit` and `--width` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
 ### Verify: `calque -i <psd> --verify [--json]`
 
@@ -81,8 +82,8 @@ Read the JSON on stdout, then open the PNG. The cycle:
 
 1. Describe the file: `calque -i mockup.psd --json`.
 2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
-3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: hide it with `--hide id:<n>`.
-4. Render: `calque -i mockup.psd --hide id:12 --replace "Design=logo.svg" -o out.png --json`. A bare name replaces every visible smart object with that name: no need for one `--replace` per copy.
+3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: `--hide-covers` hides it (or `--hide id:<n>` for one layer).
+4. Render, covers included, in one command: `calque -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. A bare name replaces every visible smart object with that name: no need for one `--replace` per copy. `--hide-covers` makes the describe pass optional when you already know the smart object names.
 5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"` (or `id:<n>`). It takes only a `#rrggbb` color.
 6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 
@@ -97,9 +98,10 @@ Read the JSON on stdout, then open the PNG. The cycle:
 | `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
 | `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor)                       |
 | `replacements` | The replacements and recolors made so far, with the layers they changed                              |
+| `hiddenCovers` | Ids of the covering layers `--hide-covers` hid, top to bottom (empty otherwise)                      |
 | `warnings`     | See [Warnings](#warnings)                                                                            |
 
-Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover` warning names.
+Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover` warning names. A hidden covering layer stays in `layers` with `visible: false`, and its warning is gone.
 
 ## Supported PSD features
 

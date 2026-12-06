@@ -3,7 +3,7 @@ import { rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
 import { createWarning } from "./psd/model.ts";
 import type { Layer, PsdDocument } from "./psd/model.ts";
-import { coverCandidate } from "./psd/cover.ts";
+import { coverCandidate, coveringLayer } from "./psd/cover.ts";
 import { linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { resolveFill, resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
@@ -25,6 +25,7 @@ export class Document {
   readonly psd: PsdDocument;
   readonly #storedPixels: boolean;
   readonly #replacements: Replacement[] = [];
+  readonly #hiddenCovers: number[] = [];
   #raster: Raster | undefined;
 
   private constructor(psd: PsdDocument, storedPixels: boolean) {
@@ -143,6 +144,26 @@ export class Document {
     this.#raster = undefined;
   }
 
+  /**
+   * Hides the covering layers (see `coverWarning`) and returns their ids, top to bottom. The
+   * warning names one layer at a time, so this repeats until none is left: hiding an instruction
+   * layer can uncover another one. Each pass hides one top-level layer, so the number of
+   * top-level layers bounds the loop. A smart object or a fill layer is never hidden: it is what
+   * a replacement targets, and the cover warning keeps naming it.
+   */
+  hideCovers(): number[] {
+    const hidden: number[] = [];
+    for (let pass = 0; pass < this.psd.layers.length; pass++) {
+      const layer = coveringLayer(this.psd);
+      if (!layer || layer.smartObject || layer.fill) break;
+      layer.visible = false;
+      hidden.push(layer.id);
+    }
+    this.#hiddenCovers.push(...hidden);
+    this.#raster = undefined;
+    return hidden;
+  }
+
   /** The composite of the document in its current state. */
   render(): Raster {
     this.#raster ??= renderDocument(this.psd, { storedPixels: this.#storedPixels });
@@ -168,6 +189,7 @@ export class Document {
   report(): DocumentReport {
     return buildReport(this.psd, this.render(), this.#replacements, {
       storedPixels: this.#storedPixels,
+      hiddenCovers: this.#hiddenCovers,
     });
   }
 }

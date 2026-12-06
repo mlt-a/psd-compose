@@ -18,6 +18,8 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
       --hide <layer>       Hide a layer (repeatable, applied before the replacements)
+      --hide-covers        Hide the opaque instruction layers on top ("Delete this layer"),
+                           the ones a "cover" warning names (before --hide and --replace)
       --fit contain|cover|stretch
                            How a replacement fills the content (default: contain)
       --width <n>          Resize the output to n pixels wide, ratio kept
@@ -49,6 +51,7 @@ const OPTIONS = {
   output: { type: "string", short: "o" },
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
+  "hide-covers": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
   verify: { type: "boolean" },
@@ -102,6 +105,7 @@ async function main(argv: string[]): Promise<number> {
     const needsOutput = [
       values.replace && "--replace",
       values.hide && "--hide",
+      values["hide-covers"] && "--hide-covers",
       values.fit !== undefined && "--fit",
       values.width !== undefined && "--width",
     ].filter(Boolean);
@@ -157,6 +161,7 @@ async function main(argv: string[]): Promise<number> {
     displacementMap: values["displacement-map"],
     storedPixels: values["stored-pixels"],
   });
+  if (values["hide-covers"]) doc.hideCovers();
   for (const layer of values.hide ?? []) doc.setVisible(layer, false);
   for (const [selector, source] of replacements) {
     const target = resolveReplaceTarget(doc.psd, selector);

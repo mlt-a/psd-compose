@@ -200,6 +200,45 @@ test("hiding a covering layer renders the mock-up and drops the warning", async 
   assert.ok(!doc.report().warnings.some((w) => w.code === "cover"));
 });
 
+test("hideCovers hides each layer a cover warning names in turn, and nothing by default", async () => {
+  const layers = () => [
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+    solidLayer("Second cover", [0, 0, 255, 255]),
+    solidLayer("Delete this layer", [0, 255, 0, 255]),
+  ];
+  const untouched = await openOver(layers());
+  assert.deepEqual(pixel(untouched.render(), 24, 24), [0, 255, 0, 255]);
+  assert.deepEqual(untouched.report().hiddenCovers, []);
+
+  const doc = await openOver(layers());
+  const ids = Object.fromEntries(doc.report().layers.map((l) => [l.name, l.id]));
+  assert.deepEqual(doc.hideCovers(), [ids["Delete this layer"], ids["Second cover"]]);
+  assert.deepEqual(doc.hideCovers(), []);
+  const report = doc.report();
+  assert.deepEqual(report.hiddenCovers, [ids["Delete this layer"], ids["Second cover"]]);
+  assert.ok(!report.warnings.some((w) => w.code === "cover"));
+  assert.deepEqual(
+    report.layers.map((l) => [l.name, l.visible]),
+    [
+      ["Delete this layer", false],
+      ["Second cover", false],
+      ["Logo", true],
+      ["Background", true],
+    ],
+  );
+  assert.deepEqual(pixel(doc.render(), 24, 24), [10, 20, 30, 255]);
+});
+
+test("hideCovers leaves a covering smart object or fill layer for the replacement", async () => {
+  const smart = await openOver([placed("Design", guid(1), [0, 0, 64, 64])]);
+  assert.deepEqual(smart.hideCovers(), []);
+  assert.ok(smart.report().warnings.some((w) => w.code === "cover"));
+
+  const fill = await openOver([fillLayer("Paper", [200, 100, 50])]);
+  assert.deepEqual(fill.hideCovers(), []);
+  assert.ok(fill.report().layers[0]?.visible);
+});
+
 test("fit cover fills the content and crops, stretch distorts", async () => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="#0000ff"/></svg>`;
   const cover = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);

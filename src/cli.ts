@@ -1,130 +1,162 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
+import type { Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { formatInspect, formatVerify } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
-const USAGE = `Usage: calque <command> [options]
+const USAGE = `Usage: calque -i <psd> [options]
 
-Commands:
-  inspect <psd> [--json]   List layers, smart objects, selectors and warnings (--json: the report)
-  render <psd> --out <png> [--width N] [--replace "<smart object>=<source>" ...]
-         [--fit contain|cover|stretch] [--hide <layer> ...] [--stored-pixels]
-         [--displacement-map <file>]
-                           Compose the layers and write a PNG (or a JPEG for a .jpg path),
-                           then print a JSON report on stdout
-  verify <psd> [--json] [--stored-pixels] [--displacement-map <file>]
-                           Compare the render with the preview stored in the file, and each
+Without -o or --verify, describes the file. With -o, composes and writes an image.
+
+  -i, --input <psd>        The PSD file (required)
+  -o, --output <file>      Write the composed image: a PNG, or a JPEG for a .jpg path
+      --replace "<smart object>=<source>"
+                           Replace a smart object's content (repeatable, applied in order)
+      --hide <layer>       Hide a layer (repeatable, applied before the replacements)
+      --fit contain|cover|stretch
+                           How a replacement fills the content (default: contain)
+      --width <n>          Resize the output to n pixels wide, ratio kept
+      --verify             Compare the render with the preview stored in the file, and each
                            smart object with the pixels stored for it
+      --stored-pixels      Draw the pixels Photoshop stored, not the recomputed smart objects
+      --displacement-map <file>
+                           Map for a displace filter (a PSD, PNG or JPEG file)
+      --json               Print the report as JSON on stdout
+  -h, --help               Show this help
+      --version            Show the version
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
-smart object content (see "content" in inspect). A layer is a name, name#n or id:<n>.
+smart object content (see "content" when describing). A layer is a name, name#n or id:<n>.
 
-Smart objects are recomputed from their content. --stored-pixels draws the pixels Photoshop
-stored instead. A displace filter stores the path of its map, not the map: it is read next to
-the PSD, or from --displacement-map (a PSD, PNG or JPEG file).
+A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
+--displacement-map.
+
+Exit codes: 0 success, 1 runtime error, 2 usage error.
 `;
 
 class UsageError extends Error {}
 
-function parse<T extends NonNullable<Parameters<typeof parseArgs>[0]>["options"]>(
-  args: string[],
-  options: T,
-  command: string,
-) {
-  let parsed;
-  try {
-    parsed = parseArgs({ args, options, allowPositionals: true });
-  } catch (error) {
-    throw new UsageError(error instanceof Error ? error.message : String(error));
-  }
-  const [file] = parsed.positionals;
-  if (!file || parsed.positionals.length > 1) throw new UsageError(`${command} takes one PSD path`);
-  return { values: parsed.values, file };
+const OPTIONS = {
+  input: { type: "string", short: "i" },
+  output: { type: "string", short: "o" },
+  replace: { type: "string", multiple: true },
+  hide: { type: "string", multiple: true },
+  fit: { type: "string" },
+  width: { type: "string" },
+  verify: { type: "boolean" },
+  "stored-pixels": { type: "boolean" },
+  "displacement-map": { type: "string" },
+  json: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+  version: { type: "boolean" },
+} as const;
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function warningLines(warnings: Warning[]): string[] {
+  return warnings.length > 0 ? ["Warnings:", ...warnings.map((w) => `  ${w.message}`)] : [];
 }
 
 async function main(argv: string[]): Promise<number> {
-  const [command, ...rest] = argv;
-  if (command === undefined || command === "--help" || command === "-h") {
-    process.stdout.write(USAGE);
-    return command === undefined ? 2 : 0;
+  let values;
+  let positionals;
+  try {
+    ({ values, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true }));
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
   }
-  if (command === "inspect") {
-    const { values, file } = parse(rest, { json: { type: "boolean" } }, "inspect");
-    const { psd, report } = await inspectFile(file);
-    process.stdout.write(
-      values.json
-        ? `${JSON.stringify(report, null, 2)}\n`
-        : `${formatInspect(psd, report.warnings)}\n`,
-    );
+  if (values.help) {
+    process.stdout.write(USAGE);
     return 0;
   }
-  if (command === "verify") {
-    const { values, file } = parse(
-      rest,
-      {
-        json: { type: "boolean" },
-        "stored-pixels": { type: "boolean" },
-        "displacement-map": { type: "string" },
-      },
-      "verify",
-    );
-    const doc = await readPsdFile(file, { displacementMap: values["displacement-map"] });
+  if (values.version) {
+    const url = new URL("../package.json", import.meta.url);
+    process.stdout.write(`${JSON.parse(await readFile(url, "utf8")).version}\n`);
+    return 0;
+  }
+  if (argv.length === 0) {
+    process.stdout.write(USAGE);
+    return 2;
+  }
+  if (positionals.length > 0) {
+    throw new UsageError(`unexpected argument "${positionals[0]}": the PSD goes with -i`);
+  }
+  const input = values.input;
+  if (!input) throw new UsageError("-i <psd> is required");
+
+  const render = values.output !== undefined;
+  if (values.verify && render) throw new UsageError("--verify and -o cannot be combined");
+  if (!render) {
+    const needsOutput = [
+      values.replace && "--replace",
+      values.hide && "--hide",
+      values.fit !== undefined && "--fit",
+      values.width !== undefined && "--width",
+    ].filter(Boolean);
+    if (needsOutput.length > 0) throw new UsageError(`${needsOutput.join(", ")} needs -o <file>`);
+  }
+  if (!render && !values.verify) {
+    const unused = [
+      values["stored-pixels"] && "--stored-pixels",
+      values["displacement-map"] !== undefined && "--displacement-map",
+    ].filter(Boolean);
+    if (unused.length > 0) throw new UsageError(`${unused.join(", ")} needs -o <file> or --verify`);
+  }
+
+  if (values.verify) {
+    const doc = await readPsdFile(input, { displacementMap: values["displacement-map"] });
     const result = verifyDocument(doc, { storedPixels: values["stored-pixels"] });
     const layers = verifyLayers(doc);
     process.stdout.write(
-      values.json
-        ? `${JSON.stringify({ ...result, layers }, null, 2)}\n`
-        : `${formatVerify(result, layers)}\n`,
+      values.json ? json({ ...result, layers }) : `${formatVerify(result, layers)}\n`,
     );
     return 0;
   }
-  if (command === "render") {
-    const { values, file } = parse(
-      rest,
-      {
-        out: { type: "string" },
-        width: { type: "string" },
-        replace: { type: "string", multiple: true },
-        hide: { type: "string", multiple: true },
-        fit: { type: "string" },
-        "stored-pixels": { type: "boolean" },
-        "displacement-map": { type: "string" },
-      },
-      "render",
-    );
-    if (!values.out) throw new UsageError("render needs --out <png>");
-    const width = values.width === undefined ? undefined : Number(values.width);
-    if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
-      throw new UsageError("--width must be a positive integer");
-    }
-    const fit = values.fit ?? "contain";
-    if (fit !== "contain" && fit !== "cover" && fit !== "stretch") {
-      throw new UsageError("--fit must be contain, cover or stretch");
-    }
-    const replacements = (values.replace ?? []).map((spec) => {
-      const at = spec.indexOf("=");
-      if (at < 1 || at === spec.length - 1) {
-        throw new UsageError(`--replace takes "<smart object>=<source>", got "${spec}"`);
-      }
-      return [spec.slice(0, at), spec.slice(at + 1)] as const;
-    });
-    const doc = await Document.open(file, {
-      displacementMap: values["displacement-map"],
-      storedPixels: values["stored-pixels"],
-    });
-    for (const layer of values.hide ?? []) doc.setVisible(layer, false);
-    for (const [selector, source] of replacements) {
-      // In order: a later replacement of a shared source wins.
-      // oxlint-disable-next-line no-await-in-loop
-      await doc.replaceSmartObject(selector, source, { fit });
-    }
-    const written = await doc.export(values.out, { width });
-    process.stdout.write(`${JSON.stringify({ file: written, ...doc.report() }, null, 2)}\n`);
+
+  if (!render) {
+    const { psd, report } = await inspectFile(input);
+    process.stdout.write(values.json ? json(report) : `${formatInspect(psd, report.warnings)}\n`);
     return 0;
   }
-  throw new UsageError(`unknown command "${command}"`);
+
+  const width = values.width === undefined ? undefined : Number(values.width);
+  if (values.width !== undefined && !(/^\d+$/.test(values.width) && width! > 0)) {
+    throw new UsageError("--width must be a positive integer");
+  }
+  const fit = values.fit ?? "contain";
+  if (fit !== "contain" && fit !== "cover" && fit !== "stretch") {
+    throw new UsageError("--fit must be contain, cover or stretch");
+  }
+  const replacements = (values.replace ?? []).map((spec) => {
+    const at = spec.indexOf("=");
+    if (at < 1 || at === spec.length - 1) {
+      throw new UsageError(`--replace takes "<smart object>=<source>", got "${spec}"`);
+    }
+    return [spec.slice(0, at), spec.slice(at + 1)] as const;
+  });
+  const doc = await Document.open(input, {
+    displacementMap: values["displacement-map"],
+    storedPixels: values["stored-pixels"],
+  });
+  for (const layer of values.hide ?? []) doc.setVisible(layer, false);
+  for (const [selector, source] of replacements) {
+    // In order: a later replacement of a shared source wins.
+    // oxlint-disable-next-line no-await-in-loop
+    await doc.replaceSmartObject(selector, source, { fit });
+  }
+  const written = await doc.export(values.output!, { width });
+  const report = doc.report();
+  process.stdout.write(
+    values.json
+      ? json({ file: written, ...report })
+      : `${[`wrote ${written.path} (${written.width}x${written.height})`, ...warningLines(report.warnings)].join("\n")}\n`,
+  );
+  return 0;
 }
 
 main(process.argv.slice(2)).then(

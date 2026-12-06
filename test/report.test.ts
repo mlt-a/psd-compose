@@ -53,8 +53,8 @@ async function cliJson(...args: string[]) {
 test("inspect and render report the same keys", async () => {
   const path = await fixture();
   const out = join(await mkdtemp(join(tmpdir(), "calque-")), "out.png");
-  const inspected = await cliJson("inspect", path, "--json");
-  const rendered = await cliJson("render", path, "--out", out);
+  const inspected = await cliJson("-i", path, "--json");
+  const rendered = await cliJson("-i", path, "-o", out, "--json");
 
   const reportKeys = (r: object) => Object.keys(r).filter((k) => k !== "file");
   const expected = reportKeys(rendered).toSorted();

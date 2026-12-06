@@ -4,7 +4,7 @@ Headless PSD editor for agents. Replace a smart object in a mock-up with an SVG 
 
 - No Photoshop, no network, no canvas: a TypeScript compositor on top of [ag-psd](https://github.com/Agamnentzar/ag-psd).
 - Operations, not scripts: open a PSD, replace a smart object, hide a layer, export.
-- Every operation returns a JSON report (layers, smart object sizes, colors, warnings) and a preview image.
+- Every run can print a JSON report (layers, smart object sizes, colors, warnings). The image is written to a file.
 - What the engine cannot draw is named in a warning. Nothing is skipped silently.
 
 ## Install
@@ -14,27 +14,35 @@ From a clone, until the package is published to npm:
 ```sh
 pnpm install
 pnpm build
-node dist/cli.js inspect mockup.psd
+node dist/cli.js -i mockup.psd
 ```
 
 Requires Node 22.18 or later. Once published, the command is `calque`.
 
-## CLI
+## Usage
 
-### `calque inspect <psd> [--json]`
+One command, no subcommand. Like `ffmpeg`, the options choose what happens.
+
+```sh
+calque -i mockup.psd                      # describe the file
+calque -i mockup.psd -o out.png --replace "Design=logo.svg" --width 2000
+calque -i mockup.psd --verify             # compare with the preview stored in the file
+```
+
+### Describe: `calque -i <psd> [--json]`
 
 Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its selector, placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
 
-`--json` prints the [report](#the-report): the same shape as `render`, without a render (so no `averageColor`).
+`--json` prints the [report](#the-report), without a render (so no `averageColor`).
 
 A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`.
 
-### `calque render <psd> --out <file> [options]`
+### Render: `calque -i <psd> -o <file> [options]`
 
-Composes the document and writes a PNG (or a JPEG for a `.jpg` path). A JSON report goes to stdout.
+Composes the document and writes a PNG (or a JPEG for a `.jpg` path). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
-calque render mockup.psd --out out.png \
+calque -i mockup.psd -o out.png \
   --hide "Delete this layer" \
   --replace "Design=logo.svg" --fit contain --width 2000
 ```
@@ -44,16 +52,35 @@ calque render mockup.psd --out out.png \
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
+- `--displacement-map <file>`: the map of a displace filter, when the PSD does not carry it.
 
-Layers that share one source change together. The report lists them under `replacements[].affectedLayers`.
+All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them under `replacements[].affectedLayers`.
 
-### `calque verify <psd> [--json]`
+`--replace`, `--hide`, `--fit` and `--width` without `-o` are usage errors: they would do nothing.
 
-Measures how close the render is to what Photoshop stored in the file, and ends with a verdict: whether the document reaches 40 dB and how many smart objects reach 33 dB. See [Fidelity](#fidelity). With `--json`, each smart object and the document carry `passed` (`null` when nothing was compared) and PSNR values are capped at 100 (identical).
+### Verify: `calque -i <psd> --verify [--json]`
+
+Measures how close the render is to what Photoshop stored in the file, and ends with a verdict: whether the document reaches 40 dB and how many smart objects reach 33 dB. See [Fidelity](#fidelity). With `--json`, each smart object and the document carry `passed` (`null` when nothing was compared) and PSNR values are capped at 100 (identical). `--verify` and `-o` cannot be combined. `--stored-pixels` and `--displacement-map` apply here too.
+
+### Exit codes
+
+- `0`: success. A fidelity verdict that fails does not change it.
+- `1`: runtime error (unreadable file, ambiguous selector, refused replacement).
+- `2`: usage error. The message and the usage go to stderr.
+
+## For agents
+
+Read the JSON on stdout, then open the PNG. The cycle:
+
+1. Describe the file: `calque -i mockup.psd --json`.
+2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
+3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: hide it with `--hide id:<n>`.
+4. Render: `calque -i mockup.psd --hide id:12 --replace "Design=logo.svg" -o out.png --json`.
+5. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 
 ## The report
 
-`calque inspect --json` and `calque render` (which adds `file`) return the same report:
+`calque -i <psd> --json` and the render (`-o`, which adds `file`) return the same report:
 
 | Key            | Content                                                                                              |
 | -------------- | ---------------------------------------------------------------------------------------------------- |
@@ -114,13 +141,13 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `source`       | What a replacement source loses, for example SVG text                         |
 | `cover`        | A top layer that hides the document (notice). `layerId` names it              |
 
-`calque verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
+`calque --verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
 
 Colors are blended in the encoded sRGB space, as Photoshop does, in 8 bits. Fonts: SVG text is not drawn (system fonts are off so that a render does not depend on the machine): convert text to paths.
 
 ## Fidelity
 
-There is no Photoshop here, but every PSD already holds Photoshop's own result. `calque verify` uses it as an oracle:
+There is no Photoshop here, but every PSD already holds Photoshop's own result. `calque --verify` uses it as an oracle:
 
 - **Layer oracle**: the pixels Photoshop stored for a smart object are its rendering of the content. calque recomputes the layer from the content and compares.
 - **Document oracle**: the flattened preview stored in the file is Photoshop's composite. calque recomposes the layers and compares.

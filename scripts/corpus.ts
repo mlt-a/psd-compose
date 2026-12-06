@@ -1,4 +1,4 @@
-// Runs the document and layer oracles (`calque verify`) on every PSD under $CALQUE_CORPUS and
+// Runs the document and layer oracles (`calque --verify`) on every PSD under $CALQUE_CORPUS and
 // prints a markdown table, then a summary of the layer oracle by placement. An optional argument
 // keeps only the files whose path contains it.
 // The corpus is real-world PSD files that are never committed.

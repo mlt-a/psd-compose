@@ -41,7 +41,7 @@ Mock-ups often hold several smart objects with one name, such as a hidden `Desig
 
 ### Render: `calque -i <psd> -o <file> [options]`
 
-Composes the document and writes a PNG (or a JPEG for a `.jpg` path). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
+Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
 calque -i mockup.psd -o out.png \
@@ -86,6 +86,28 @@ Read the JSON on stdout, then open the PNG. The cycle:
 4. Render, covers included, in one command: `calque -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. A bare name replaces every visible smart object with that name: no need for one `--replace` per copy. `--hide-covers` makes the describe pass optional when you already know the smart object names.
 5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"` (or `id:<n>`). It takes only a `#rrggbb` color.
 6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
+
+### Compose the artwork
+
+To set the position, a background color or several logos on one face, draw a wrapper SVG instead of composing a raster with another tool.
+
+- Size it `contentWidth` x `contentHeight` (from the report).
+- Add a `<rect>` for the background.
+- Place each logo with `<image x y width height href="logo.svg"/>`. An SVG, PNG or JPEG file works.
+- A relative `href` is read from the folder of the wrapper file (the working directory for SVG text). A missing file gives a `source` warning that names the `href`.
+
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800">
+  <rect width="1200" height="800" fill="#f4efe6"/>
+  <image href="logo.svg" x="300" y="250" width="600" height="300"/>
+</svg>
+```
+
+```sh
+calque -i mockup.psd -o out.png --replace "Design=wrapper.svg"
+```
+
+This is the recommended way to set position, background and several logos. The wrapper already has the right ratio: use the default `--fit` or `--fit stretch`.
 
 ## The report
 

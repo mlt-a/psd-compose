@@ -1,6 +1,7 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import sharp from "sharp";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
@@ -256,8 +257,77 @@ test("a JPEG export is resized to the requested width", async () => {
   await doc.export(path, { format: "jpeg", width: 32 });
   const bytes = await readFile(path);
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8]);
-  const { default: sharp } = await import("sharp");
-  assert.equal((await sharp(bytes).metadata()).width, 32);
+  const metadata = await sharp(bytes).metadata();
+  assert.equal(metadata.width, 32);
+  assert.equal(metadata.chromaSubsampling, "4:4:4");
+});
+
+/** A wrapper SVG in `wrap/` whose relative hrefs reach logos in the sibling folder `logos/`. */
+async function writeWrapper(body: string): Promise<{ dir: string; wrapper: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "calque-"));
+  await mkdir(join(dir, "wrap"));
+  await mkdir(join(dir, "logos"));
+  await writeFile(
+    join(dir, "logos", "logo.svg"),
+    `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>`,
+  );
+  await sharp({ create: { width: 8, height: 8, channels: 3, background: "#00ff00" } })
+    .png()
+    .toFile(join(dir, "logos", "mark.png"));
+  const wrapper = join(dir, "wrap", "wrapper.svg");
+  await writeFile(
+    wrapper,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">${body}</svg>`,
+  );
+  return { dir, wrapper };
+}
+
+test("a wrapper SVG places logos from relative hrefs, resolved from its own folder", async () => {
+  const { wrapper } = await writeWrapper(
+    `<rect width="40" height="40" fill="#0000ff"/>
+     <image href="../logos/logo.svg" x="10" y="10" width="20" height="20"/>
+     <image href="../logos/mark.png" x="30" y="0" width="10" height="10"/>`,
+  );
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", wrapper, { fit: "stretch" });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 24, 24), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 40, 8), [0, 255, 0, 255]);
+  assert.deepEqual(pixel(raster, 6, 6), [0, 0, 255, 255]);
+  assert.equal(doc.report().warnings.filter((w) => w.code === "source").length, 0);
+});
+
+test("absolute paths and data URIs in a wrapper keep working", async () => {
+  const { dir, wrapper } = await writeWrapper("");
+  const data = `data:image/svg+xml;base64,${Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#ff00ff"/></svg>`,
+  ).toString("base64")}`;
+  await writeFile(
+    wrapper,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+       <image href="${join(dir, "logos", "logo.svg")}" width="20" height="20"/>
+       <image href="${data}" x="20" y="20" width="20" height="20"/>
+     </svg>`,
+  );
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", wrapper);
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 10, 10), [255, 0, 0, 255]);
+  assert.deepEqual(pixel(raster, 34, 34), [255, 0, 255, 255]);
+  assert.equal(doc.report().warnings.filter((w) => w.code === "source").length, 0);
+});
+
+test("a wrapper href that cannot be found is a source warning naming it", async () => {
+  const { wrapper } = await writeWrapper(
+    `<image href="../logos/missing.svg" width="20" height="20"/>
+     <image href="../logos/logo.svg" x="20" y="20" width="20" height="20"/>`,
+  );
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", wrapper);
+  const warnings = doc.report().warnings.filter((w) => w.code === "source");
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!.message, /SVG image not found.*missing\.svg/);
+  assert.deepEqual(pixel(doc.render(), 34, 34), [255, 0, 0, 255]);
 });
 
 test("an export never overwrites a PSD", async () => {

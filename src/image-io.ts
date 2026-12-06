@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { CreateRaw } from "sharp";
@@ -19,7 +21,11 @@ export async function writeImage(
 ): Promise<void> {
   const image = rawImage(raster, width);
   if (format === "png") await image.png().toFile(path);
-  else await image.flatten({ background: "#ffffff" }).jpeg({ quality: 92 }).toFile(path);
+  else
+    await image
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
+      .toFile(path);
 }
 
 export type ImageFormat = "psd" | "png" | "jpeg";
@@ -62,7 +68,9 @@ export interface RasterizedSource {
 
 /**
  * Draws a replacement source at `width` by `height`. A source is a `#rrggbb` color, SVG text,
- * the path of an SVG, PNG or JPEG file, or the bytes of one of those files.
+ * the path of an SVG, PNG or JPEG file, or the bytes of one of those files. Relative
+ * `<image href>` in an SVG resolve from the folder of the SVG file, else from the working
+ * directory.
  */
 export async function rasterizeSource(
   source: string | Uint8Array,
@@ -73,6 +81,10 @@ export async function rasterizeSource(
   if (typeof source === "string" && /^#[0-9a-f]{6}$/i.test(source.trim())) {
     return { raster: solid(source.trim(), width, height), warnings: [] };
   }
+  const baseDir =
+    typeof source === "string" && !source.trimStart().startsWith("<")
+      ? dirname(resolve(source))
+      : process.cwd();
   const bytes =
     typeof source !== "string"
       ? source
@@ -85,7 +97,7 @@ export async function rasterizeSource(
   if (!isImage && !/<svg[\s>]/.test(text)) {
     throw new Error("the source is not a #rrggbb color, an SVG, a PNG or a JPEG image");
   }
-  const svg = isImage ? undefined : drawSvg(text, width, height, fit);
+  const svg = isImage ? undefined : drawSvg(text, width, height, fit, baseDir);
   const input = svg ? svg.pixels : bytes;
   const { data, info } = await sharp(input, svg && { raw: svg.raw })
     // Photos carry their orientation in EXIF: draw them as they are shown.
@@ -118,24 +130,49 @@ function solid(hex: string, width: number, height: number): Raster {
  * Rasterizes an SVG at the scale the fit needs, so that it is drawn sharp and not enlarged
  * afterwards. System fonts are off: the result must not depend on the machine.
  */
-function drawSvg(text: string, width: number, height: number, fit: Fit) {
+function drawSvg(source: string, width: number, height: number, fit: Fit, baseDir: string) {
+  const { text, missing } = anchorImages(source, baseDir);
   const font = { loadSystemFonts: false };
-  const natural = new Resvg(text, { font });
+  const options = { font };
+  const natural = new Resvg(text, options);
   const scale = {
     contain: Math.min(width / natural.width, height / natural.height),
     cover: Math.max(width / natural.width, height / natural.height),
     stretch: width / natural.width,
   }[fit];
   const target = Math.max(1, Math.round(natural.width * scale));
-  const image = new Resvg(text, { font, fitTo: { mode: "width", value: target } }).render();
+  const image = new Resvg(text, { ...options, fitTo: { mode: "width", value: target } }).render();
   const warnings: SourceWarning[] = /<text[\s>]/.test(text)
     ? [{ level: "unsupported", feature: "SVG text", detail: "convert it to paths" }]
     : [];
+  for (const href of missing) {
+    warnings.push({ level: "unsupported", feature: "SVG image not found", detail: href });
+  }
   return {
     pixels: unpremultiply(image.pixels),
     raw: { width: image.width, height: image.height, channels: 4 } as CreateRaw,
     warnings,
   };
+}
+
+const IMAGE_HREF = /(<image\b[^>]*?\s(?:xlink:)?href\s*=\s*)(["'])(.*?)\2/gs;
+
+/**
+ * Makes the relative `<image href>` of an SVG absolute, from `baseDir`: resvg-js has no
+ * resources directory option and would read them from the working directory. It draws nothing
+ * for a file it cannot load and says nothing, so the hrefs that do not exist are returned.
+ * Data, web and file URIs are left alone.
+ */
+function anchorImages(text: string, baseDir: string): { text: string; missing: string[] } {
+  const missing = new Set<string>();
+  const anchored = text.replace(IMAGE_HREF, (whole, head: string, quote: string, href: string) => {
+    if (/^(data|https?|file):/i.test(href)) return whole;
+    const path = resolve(baseDir, href);
+    if (!existsSync(path)) missing.add(href);
+    const escaped = path.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    return `${head}${quote}${escaped}${quote}`;
+  });
+  return { text: anchored, missing: [...missing] };
 }
 
 /** resvg returns premultiplied RGBA. */

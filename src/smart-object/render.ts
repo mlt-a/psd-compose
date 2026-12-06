@@ -23,10 +23,7 @@ export type SmartObjectRender = { pixels: SmartObjectPixels } | { reason: string
 
 /** Lattice steps per patch for a plain perspective: fine enough to follow the homography. */
 const PERSPECTIVE_DIVISIONS = 64;
-/**
- * Lattice steps per patch for a deformed mesh, measured rather than known: an 8-step lattice of
- * flat triangles matches Photoshop exactly on some meshes and stays within half a pixel on others.
- */
+/** Lattice steps per patch for a deformed mesh, measured rather than known: see docs/fidelity.md. */
 const WARP_DIVISIONS = 8;
 
 /** Stands for a point on or behind the horizon: its cells are not drawn. */

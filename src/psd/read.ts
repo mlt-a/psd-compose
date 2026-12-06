@@ -456,7 +456,7 @@ function warnSmartObject(layer: Layer, ag: AgLayer, warnings: Warning[]): void {
   }
 }
 
-/** The source quads of a perspective warp must cover this share of the placement quad. */
+/** The source quads of a perspective warp must cover this share of the placement quad. See docs/fidelity.md. */
 const PERSPECTIVE_COVERAGE = 0.99;
 
 function polygonArea(points: readonly (readonly [number, number])[]): number {

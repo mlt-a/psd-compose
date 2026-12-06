@@ -24,10 +24,7 @@ export interface Lattice {
 
 /** Coverage sub-samples per pixel along each axis: they antialias the edges of the surface. */
 const SUPERSAMPLE = 2;
-/**
- * Added to the mip level. Photoshop's reduction is sharper than a trilinear filter at the exact
- * level: -0.5 gave the best match to the stored pixels over the corpus.
- */
+/** Added to the mip level: Photoshop reduces sharper than trilinear. See docs/fidelity.md. */
 const LOD_BIAS = -0.5;
 
 /** The document rectangle grown by `margin` on every side. */

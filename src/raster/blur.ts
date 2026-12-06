@@ -1,7 +1,7 @@
 /**
  * Gaussian blur of premultiplied RGBA floats, in place, as three successive box blurs: close to
  * a Gaussian of deviation `sigma`, in a time that does not depend on it. Pixels outside the image
- * count as transparent.
+ * count as transparent. The Gaussian blur filter passes Photoshop's radius as `sigma`: see docs/fidelity.md.
  */
 export function gaussianBlur(data: Float32Array, width: number, height: number, sigma: number) {
   if (!(sigma > 0)) return;

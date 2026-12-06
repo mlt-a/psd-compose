@@ -121,7 +121,7 @@ export function applyFilters(
   let result = pixels;
   for (const filter of enabledFilters(layer)) {
     if (filter.type === "gaussian blur") {
-      // Photoshop's radius is the standard deviation: half of it loses 25 dB against the stored pixels.
+      // Photoshop's radius is the standard deviation, not half of it: see docs/fidelity.md.
       result = blur(result, filter.filter.radius.value, limit);
     } else if (filter.type === "perspective warp") {
       result = perspectiveWarp(result, filter.filter, limit);
@@ -194,7 +194,7 @@ function quadsOf(filter: PerspectiveWarp): { from: Point[]; to: Point[] }[] | un
   return result;
 }
 
-/** Corners at least this wide (degrees, in the source) are seams or edges, not notches. */
+/** Corners at least this wide (degrees, in the source) are seams or edges, not notches. See docs/fidelity.md. */
 const NOTCH_ANGLE = 135;
 
 /**
@@ -244,7 +244,7 @@ export function notchTriangles(filter: PerspectiveWarp): [number, number, number
  * own homography. The quads share their edges, so they are drawn as lattices into the same
  * pixels, where coverage adds up and leaves no seam. A notch in their outline is filled last by
  * an affine triangle, so it never covers a quad. Anything else outside the quads is dropped:
- * Photoshop draws it through a smooth, tessellated fill that is not identified yet.
+ * Photoshop draws it through a smooth, tessellated fill that is not identified yet (docs/fidelity.md).
  */
 export function perspectiveWarp(
   pixels: SmartObjectPixels,
@@ -306,8 +306,7 @@ type Displace = Extract<Filter, { type: "displace" }>["filter"];
 /**
  * The displace filter: each pixel reads the layer at an offset set by the map under it. The map
  * is stretched over the canvas, 128 leaves a pixel in place, and a scale of 100% moves it by up
- * to 128 px, the red channel horizontally and the green one vertically. Measured against the
- * stored pixels: a map stretched over the layer instead loses 6 dB.
+ * to 128 px, the red channel horizontally and the green one vertically. See docs/fidelity.md.
  */
 function displace(
   pixels: SmartObjectPixels,

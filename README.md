@@ -107,7 +107,7 @@ Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
 | Smart filters: gaussian blur, perspective warp, displace                    | Supported. Filter masks and displace tiling are ignored, with a warning |
 | Preset warps (arc, flag, wave...)                                           | Not supported: stored pixels kept, with a warning. Such a smart object cannot be replaced: the tool says why |
-| Cylinder warp                                                               | Not supported, same handling. It is covered by Adobe patent US 12307626 B2, so calque does not reimplement it |
+| Cylinder warp                                                               | Not re-rendered, same handling. See Adobe patent US 12307626 B2        |
 | Other adjustments, layer effects, gradient and pattern fills, other smart filters | Not supported: ignored, with a warning                        |
 | Text layers                                                                 | Not supported: stored pixels used, with a warning                   |
 | CMYK, Lab, 16 and 32-bit documents                                          | Not supported: warning                                              |
@@ -153,6 +153,8 @@ There is no Photoshop here, but every PSD already holds Photoshop's own result. 
 - **Document oracle**: the flattened preview stored in the file is Photoshop's composite. calque recomposes the layers and compares.
 
 The measure is a PSNR in dB, with the maximum error beside it. The headline figure is taken at 1/4 resolution (a 4x4 average on both sides) and, for layers, over what is visible once the layer and group masks apply. Why: Photoshop's resampler places pixels with a sub-pixel phase that calque does not copy. A quarter pixel of phase costs about 11 dB at full resolution, which says nothing about the placement. At 1/4, a quad that is off by 2 px falls to about 30 dB and a sub-pixel phase difference stays above 33 dB. So 33 dB at 1/4 means "placed where Photoshop placed it", not "identical pixels". The raw PSNR is kept in the output for those who want it.
+
+Every constant tuned against these measures, with the figure it reached and what stays unexplained, is in [docs/fidelity.md](docs/fidelity.md). The mesh warp semantics (control points in content space, bicubic Bezier patches, a homography onto the placement quad) follow the warp notes of Patchy (MIT), which were validated against Photoshop.
 
 Two limits to know:
 

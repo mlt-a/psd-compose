@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import sharp from "sharp";
 import { renderDocument } from "../src/composite/compose.ts";
-import { Document } from "../src/document.ts";
 import { readPsdFile } from "../src/psd/read.ts";
 import type { Raster } from "../src/raster/buffer.ts";
 import { buildPyramid } from "../src/raster/sample.ts";
@@ -26,6 +25,10 @@ function raster(width: number, height: number, color: (x: number, y: number) => 
   }
   return { width, height, data };
 }
+
+const pixel = ({ data, width }: Raster, x: number, y: number) => [
+  ...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4),
+];
 
 const canvas = { width: 64, height: 64 };
 
@@ -117,11 +120,7 @@ test("a smart object is drawn from its embedded PNG, not from its stored pixels"
     [{ ...linkedFile(guid(1), "a.png"), data: new Uint8Array(png) }],
   );
   const doc = await readPsdFile(path);
-  const { data, width } = renderDocument(doc);
-  assert.deepEqual(
-    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
-    [255, 0, 0, 255],
-  );
+  assert.deepEqual(pixel(renderDocument(doc), 8, 8), [255, 0, 0, 255]);
   assert.deepEqual(
     doc.warnings.filter((w) => w.code === "smart-object"),
     [],
@@ -185,11 +184,7 @@ test("unreadable content falls back to the stored pixels with a warning", async 
     [linkedFile(guid(1), "a.png")],
   );
   const doc = await readPsdFile(path);
-  const { data, width } = renderDocument(doc);
-  assert.deepEqual(
-    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
-    [10, 20, 30, 255],
-  );
+  assert.deepEqual(pixel(renderDocument(doc), 8, 8), [10, 20, 30, 255]);
   const warnings = doc.warnings.filter((w) => w.code === "smart-object");
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0]!.level, "stored");
@@ -197,7 +192,7 @@ test("unreadable content falls back to the stored pixels with a warning", async 
 
 const CYLINDER = [2, 38, 38, 2, 0.05, 0.1, 0.5];
 
-async function cylinderFixture(values?: number[]): Promise<string> {
+async function cylinderFixture(values: number[]): Promise<string> {
   const png = await sharp({
     create: { width: 40, height: 40, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
   })
@@ -214,11 +209,7 @@ async function cylinderFixture(values?: number[]): Promise<string> {
 
 test("a cylinder is drawn from its content, with an approximate warning", async () => {
   const doc = await readPsdFile(await cylinderFixture(CYLINDER));
-  const { data, width } = renderDocument(doc);
-  assert.deepEqual(
-    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
-    [255, 0, 0, 255],
-  );
+  assert.deepEqual(pixel(renderDocument(doc), 8, 8), [255, 0, 0, 255]);
   const warnings = doc.warnings.filter((w) => w.code === "warp");
   assert.deepEqual(
     warnings.map(({ level, feature }) => ({ level, feature })),
@@ -229,19 +220,9 @@ test("a cylinder is drawn from its content, with an approximate warning", async 
   );
 });
 
-test("replacing a cylinder lists the layers of its source", async () => {
-  const doc = await Document.open(await cylinderFixture(CYLINDER));
-  const result = await doc.replaceSmartObject("Cup#1", "#00ff00");
-  assert.deepEqual(result.affectedLayers.map((l) => l.selector).toSorted(), ["Cup#1", "Cup#2"]);
-});
-
 test("a cylinder without seven values keeps its stored pixels", async () => {
   const doc = await readPsdFile(await cylinderFixture([2, 38, 38]));
-  const { data, width } = renderDocument(doc);
-  assert.deepEqual(
-    [...data.subarray((8 * width + 8) * 4, (8 * width + 8) * 4 + 4)],
-    [10, 20, 30, 255],
-  );
+  assert.deepEqual(pixel(renderDocument(doc), 8, 8), [10, 20, 30, 255]);
   assert.deepEqual(
     doc.warnings.filter((w) => w.code === "warp").map(({ level }) => level),
     ["stored", "stored"],

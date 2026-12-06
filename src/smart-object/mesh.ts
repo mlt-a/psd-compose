@@ -67,7 +67,7 @@ export function isIdentity(grid: MeshGrid, hull: Rect): boolean {
 }
 
 /** The four cubic Bezier weights at `t`. */
-function weights(t: number, out: number[]): void {
+export function weights(t: number, out: number[] | Float64Array): void {
   const s = 1 - t;
   out[0] = s * s * s;
   out[1] = 3 * t * s * s;

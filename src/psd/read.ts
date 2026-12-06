@@ -11,7 +11,7 @@ import { RENDERED_EFFECTS } from "../composite/effects.ts";
 import { NO_DISPLACEMENT_MAP } from "../smart-object/filters.ts";
 import type { PerspectiveWarp } from "../smart-object/filters.ts";
 import { renderIssues } from "../smart-object/render.ts";
-import { createWarning } from "./model.ts";
+import { createWarning, layerLabel } from "./model.ts";
 import type {
   Bounds,
   Layer,
@@ -187,7 +187,7 @@ async function decodeImageContents(
           level,
           feature,
           layerId: owner.id,
-          message: `embedded in "${owner.selector ?? owner.name}": ${message}`,
+          message: `embedded in "${layerLabel(owner)}": ${message}`,
         }));
       }
       if (format !== "png" && format !== "jpeg") return [];
@@ -228,80 +228,74 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
   const layers = normalize(raw.children ?? [], noted, () => nextId++);
 
   assignSelectors(layers);
+  markSharedSources(layers);
+  const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
+  linkPreview(doc, raw.imageData);
+  linkPatterns(doc, raw.patterns);
+  linkLinkedFiles(doc, raw.linkedFiles);
+  warnPatternOverlays(doc, noted);
   // Messages name the selector, which exists only now.
   const byId = new Map<number, Layer>();
   walkLayers(layers, (layer) => byId.set(layer.id, layer));
   for (const { code, level, feature, layerId } of noted) {
     warnings.push(createWarning(code, level, feature, byId.get(layerId)));
   }
-  markSharedSources(layers);
-  const doc = { width: raw.width, height: raw.height, colorMode, bitsPerChannel, layers, warnings };
-  linkPreview(doc, raw.imageData);
-  linkPatterns(doc, raw.patterns);
-  linkLinkedFiles(doc, raw.linkedFiles);
-  warnPatternOverlays(doc, warnings);
   return doc;
 }
 
 /** A warning about a layer, whose message waits for the layer's selector. */
-interface Noted {
-  code: string;
-  level: WarningLevel;
-  feature: string;
-  layerId: number;
-}
+type Noted = Required<Omit<Warning, "message">>;
 
-/** Notes a warning about the layer `{ id }`. */
+/** Notes a warning about a layer. */
 function warn(
   noted: Noted[],
   code: string,
   level: WarningLevel,
   feature: string,
-  layer: { id: number },
+  layerId: number,
 ): void {
-  noted.push({ code, level, feature, layerId: layer.id });
+  noted.push({ code, level, feature, layerId });
 }
 
-function normalize(agLayers: AgLayer[], warnings: Noted[], newId: () => number): Layer[] {
+function normalize(agLayers: AgLayer[], noted: Noted[], newId: () => number): Layer[] {
   // ag-psd lists layers bottom to top, the layers panel top to bottom.
-  return agLayers.toReversed().map((ag) => normalizeLayer(ag, warnings, newId));
+  return agLayers.toReversed().map((ag) => normalizeLayer(ag, noted, newId));
 }
 
-function normalizeLayer(ag: AgLayer, warnings: Noted[], newId: () => number): Layer {
+function normalizeLayer(ag: AgLayer, noted: Noted[], newId: () => number): Layer {
   const id = ag.id ?? newId();
   const name = ag.name ?? "";
   const kind = kindOf(ag);
   const bounds = boundsOf(ag);
   const maskBounds = ag.mask && boundsOf(ag.mask);
-  const at = { id };
   const fill = ag.vectorFill;
   if (fill && fill.type !== "color") {
-    warn(warnings, "fill", "unsupported", `${fill.type} fill`, at);
+    warn(noted, "fill", "unsupported", `${fill.type} fill`, id);
   }
   const adjustment = ag.adjustment?.type;
   const rendered = adjustment && ADJUSTMENTS[adjustment as keyof typeof ADJUSTMENTS]?.level;
   if (adjustment && rendered !== "exact") {
-    warn(warnings, "adjustment", rendered ?? "unsupported", `${adjustment} adjustment`, at);
+    warn(noted, "adjustment", rendered ?? "unsupported", `${adjustment} adjustment`, id);
   }
   const smartObject = ag.placedLayer && smartObjectOf(ag.placedLayer);
-  const children = ag.children && normalize(ag.children, warnings, newId);
+  const children = ag.children && normalize(ag.children, noted, newId);
   const effects = enabledEffects(ag.effects);
 
   for (const effect of effects) {
-    if (!RENDERED_EFFECTS.has(effect)) warn(warnings, "effect", "unsupported", effect, at);
+    if (!RENDERED_EFFECTS.has(effect)) warn(noted, "effect", "unsupported", effect, id);
   }
-  if (kind === "text") warn(warnings, "text", "stored", "text layer", at);
+  if (kind === "text") warn(noted, "text", "stored", "text layer", id);
   if (ag.mask && !ag.mask.disabled && maskBounds && (ag.mask.userMaskFeather ?? 0) > 0) {
     // The feather is a blur whose radius-to-sigma ratio is estimated, not measured.
-    warn(warnings, "mask", "approximate", "mask feather", at);
+    warn(noted, "mask", "approximate", "mask feather", id);
   }
   const vector = ag.vectorMask && !ag.vectorMask.disable ? ag.vectorMask : undefined;
-  if (vector) warnVectorMask(vector, ag.mask, at, warnings);
+  if (vector) warnVectorMask(vector, ag.mask, id, noted);
   const blendMode = ag.blendMode ?? "normal";
   if (blendMode === "dissolve") {
-    warn(warnings, "blend-mode", "approximate", "dissolve blend", at);
+    warn(noted, "blend-mode", "approximate", "dissolve blend", id);
   } else if (!RENDERED_BLEND_MODES.has(blendMode)) {
-    warn(warnings, "blend-mode", "unsupported", `${blendMode} blend`, at);
+    warn(noted, "blend-mode", "unsupported", `${blendMode} blend`, id);
   }
   const layer: Layer = {
     id,
@@ -333,7 +327,7 @@ function normalizeLayer(ag: AgLayer, warnings: Noted[], newId: () => number): La
     ...(children && { children }),
   };
   linkLayer(layer, ag);
-  if (smartObject) warnSmartObject(layer, ag, warnings);
+  if (smartObject) warnSmartObject(layer, ag, noted);
   return layer;
 }
 
@@ -341,8 +335,8 @@ function normalizeLayer(ag: AgLayer, warnings: Noted[], newId: () => number): La
 function warnVectorMask(
   vector: NonNullable<AgLayer["vectorMask"]>,
   mask: AgLayer["mask"],
-  at: { id: number },
-  warnings: Noted[],
+  layerId: number,
+  noted: Noted[],
 ): void {
   const causes = [
     vector.paths.some((p) => !p.open && p.fillRule === "even-odd") && "even-odd fill rule",
@@ -351,24 +345,22 @@ function warnVectorMask(
     (mask?.vectorMaskFeather ?? 0) !== 0 && "feather",
   ].filter(Boolean);
   if (causes.length > 0) {
-    warn(warnings, "vector-mask", "approximate", `vector mask ${causes.join(", ")}`, at);
+    warn(noted, "vector-mask", "approximate", `vector mask ${causes.join(", ")}`, layerId);
   }
 }
 
 /** The overlay needs its tile in the document's pattern library, at scale 1 and angle 0. */
-function warnPatternOverlays(doc: PsdDocument, warnings: Warning[]): void {
-  const report = (level: WarningLevel, feature: string, layer: Layer) =>
-    warnings.push(createWarning("effect", level, feature, layer));
+function warnPatternOverlays(doc: PsdDocument, noted: Noted[]): void {
   walkLayers(doc.layers, (layer) => {
     const overlay = patternOverlayData(layer);
     if (!overlay) return;
     // The overlay is painted on a layer's own pixels: a group has none.
     if (layer.children) {
-      report("unsupported", "pattern overlay of a group", layer);
+      warn(noted, "effect", "unsupported", "pattern overlay of a group", layer.id);
     } else if (!overlay.pattern || !patternTile(doc, overlay.pattern.id)) {
-      report("unsupported", "pattern overlay without its pattern", layer);
+      warn(noted, "effect", "unsupported", "pattern overlay without its pattern", layer.id);
     } else if ((overlay.scale ?? 1) !== 1 || (overlay.angle ?? 0) !== 0) {
-      report("approximate", "pattern overlay scale or angle", layer);
+      warn(noted, "effect", "approximate", "pattern overlay scale or angle", layer.id);
     }
   });
 }
@@ -443,34 +435,35 @@ function smartObjectOf(placed: PlacedLayer): SmartObjectInfo {
  * A smart object the engine cannot recompute keeps its stored pixels: each reason is a warning.
  * Otherwise, the warnings name what the render approximates.
  */
-function warnSmartObject(layer: Layer, ag: AgLayer, warnings: Noted[]): void {
+function warnSmartObject(layer: Layer, ag: AgLayer, noted: Noted[]): void {
   const issues = renderIssues(layer);
-  for (const { code, feature } of issues) warn(warnings, code, "stored", feature, layer);
+  for (const { code, feature } of issues) warn(noted, code, "stored", feature, layer.id);
   if (issues.length > 0) return;
   const placed = ag.placedLayer!;
-  if (layer.smartObject!.warp.style === "cylinder") {
-    warn(warnings, "warp", "approximate", "cylinder warp", layer);
+  const smart = layer.smartObject!;
+  if (smart.warp.style === "cylinder") {
+    warn(noted, "warp", "approximate", "cylinder warp", layer.id);
   }
-  const filters = layer.smartObject!.filters;
+  const filters = smart.filters;
   if (placed.warp?.customEnvelopeWarp?.quiltSliceX?.length) {
-    warn(warnings, "warp", "approximate", "quilt warp slices", layer);
+    warn(noted, "warp", "approximate", "quilt warp slices", layer.id);
   }
   if (ag.filterMask && placed.filter?.maskEnabled && filters.some((filter) => filter.enabled)) {
-    warn(warnings, "filter", "approximate", "smart filter mask ignored", layer);
+    warn(noted, "filter", "approximate", "smart filter mask ignored", layer.id);
   }
   for (const [i, filter] of (placed.filter?.list ?? []).entries()) {
     if (!filters[i]!.enabled) continue;
     if (filter.type === "displace" && filter.filter.displacementMap === "tile") {
-      warn(warnings, "filter", "approximate", "displace map tiling ignored", layer);
+      warn(noted, "filter", "approximate", "displace map tiling ignored", layer.id);
     }
     if (filter.type === "displace" && filter.filter.undefinedAreas === "wrap around") {
-      warn(warnings, "filter", "approximate", "displace wrap around ignored", layer);
+      warn(noted, "filter", "approximate", "displace wrap around ignored", layer.id);
     }
     if (
       filter.type === "perspective warp" &&
-      quadsArea(filter.filter) < PERSPECTIVE_COVERAGE * polygonArea(layer.smartObject!.quad)
+      quadsArea(filter.filter) < PERSPECTIVE_COVERAGE * polygonArea(smart.quad)
     ) {
-      warn(warnings, "filter", "approximate", "perspective warp outside its quads", layer);
+      warn(noted, "filter", "approximate", "perspective warp outside its quads", layer.id);
     }
   }
 }

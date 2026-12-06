@@ -19,7 +19,7 @@ Headless PSD editor for agents: a CLI over the `Document` operations.
 - No binary fixtures. No third-party PSD in the repo or in tests.
 - Layers are listed top to bottom (panel order). ag-psd lists them bottom to top.
 - Unsupported PSD features produce a named warning, never a silent skip.
-- A cylinder warp is a projection lattice, never Bezier warping patches (no adjacent patches, no zero-width patch, nothing drawn behind the silhouette). See `docs/fidelity.md`.
+- A cylinder warp is one projection lattice: no adjacent patches across the width, no zero-width patch, nothing drawn behind the silhouette. The vertical Bezier cage of each column stays. See `docs/fidelity.md`.
 - ag-psd in Node has no canvas: read with `useImageData: true` and `skipThumbnail: true`, and import `src/psd/ag-runtime.ts` before using ag-psd (pixel reads fail without it).
 
 ## Finition

@@ -10,6 +10,7 @@ import {
   DOCUMENT_PSNR_MIN,
   IDENTICAL_DB,
   LAYER_PSNR_MIN,
+  PLACEMENTS,
   verifyDocument,
   verifyLayers,
 } from "../src/verify.ts";
@@ -93,7 +94,7 @@ console.log(
 console.log("\nLayer oracle, visible at 1/4 (recomputed smart object vs stored pixels):");
 console.log(`| placement | layers | min dB | median dB | max dB | below ${LAYER_PSNR_MIN} dB |`);
 console.log("| --- | --- | --- | --- | --- | --- |");
-for (const kind of ["perspective", "mesh", "cylinder", "plain"]) {
+for (const kind of PLACEMENTS) {
   const group = compared.filter(({ layer }) => layer.kind === kind);
   const values = group.map(({ layer }) => layer.psnrQuarterVisible!).toSorted((a, b) => a - b);
   const median = values[Math.floor(values.length / 2)];

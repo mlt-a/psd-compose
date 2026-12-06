@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Quad } from "../src/psd/model.ts";
+import type { Lattice } from "../src/smart-object/draw.ts";
 import { cylinderLattice, cylinderRecordOf } from "../src/smart-object/cylinder.ts";
 
 const content = { width: 950, height: 919 };
 const values = [28.26, 855.1, 1195.65, 75.06, 0.0554, 0.1382, 0.9];
-const record = cylinderRecordOf({ values } as never)!;
+const record = cylinderRecordOf({ values })!;
 const rect: Quad = [
   [100, 50],
   [300, 50],
@@ -13,7 +14,7 @@ const rect: Quad = [
   [100, 250],
 ];
 
-const at = (lattice: ReturnType<typeof cylinderLattice>, column: number, row: number) => {
+const at = (lattice: Lattice, column: number, row: number) => {
   const i = (row * lattice.width + column) * 2;
   return { x: lattice.xy[i]!, y: lattice.xy[i + 1]!, u: lattice.uv![i]!, v: lattice.uv![i + 1]! };
 };
@@ -61,7 +62,7 @@ test("values that cannot describe a cylinder give no record", () => {
   assert.equal(cylinderRecordOf({ values: [...values, 0] } as never), undefined);
   assert.equal(cylinderRecordOf({ values: [100, 855, 100, 75, 0, 0, 0.5] } as never), undefined);
   assert.equal(cylinderRecordOf({ values: [28, 855, 1195, 75, 0, 0, 1.5] } as never), undefined);
-  assert.deepEqual(cylinderRecordOf({ values } as never), {
+  assert.deepEqual(cylinderRecordOf({ values }), {
     left: 28.26,
     bottom: 855.1,
     right: 1195.65,

@@ -2,6 +2,7 @@ import type { Warp } from "ag-psd";
 import type { Quad } from "../psd/model.ts";
 import type { Lattice } from "./draw.ts";
 import { homography, project, rectCorners } from "./homography.ts";
+import { weights } from "./mesh.ts";
 
 /** The seven values of a cylinder warp, in content space (y down). */
 export interface CylinderRecord {
@@ -14,6 +15,16 @@ export interface CylinderRecord {
   distance: number;
 }
 
+type CylinderValues = [
+  left: number,
+  bottom: number,
+  right: number,
+  top: number,
+  topDepth: number,
+  bottomDepth: number,
+  distance: number,
+];
+
 /** Steps across the visible arc, and down each column. */
 const WIDTH_STEPS = 128;
 const HEIGHT_STEPS = 64;
@@ -22,15 +33,7 @@ const HEIGHT_STEPS = 64;
 export function cylinderRecordOf(warp: Warp | undefined): CylinderRecord | undefined {
   const values = warp?.values;
   if (values?.length !== 7 || !values.every(Number.isFinite)) return undefined;
-  const [left, bottom, right, top, topDepth, bottomDepth, distance] = values as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
+  const [left, bottom, right, top, topDepth, bottomDepth, distance] = values as CylinderValues;
   if (!(right > left) || !(bottom > top) || distance < 0 || distance > 1) return undefined;
   return { left, bottom, right, top, topDepth, bottomDepth, distance };
 }
@@ -62,24 +65,35 @@ export function cylinderLattice(
   const height = HEIGHT_STEPS + 1;
   const xy = new Float64Array(width * height * 2).fill(NaN);
   const uv = new Float64Array(width * height * 2);
+  const rowWeights = new Float64Array(4 * height);
+  for (let k = 0; k < height; k++) weights(k / HEIGHT_STEPS, rowWeights.subarray(4 * k, 4 * k + 4));
   for (let i = 0; i < width; i++) {
     const theta = -thetaS + (2 * thetaS * i) / WIDTH_STEPS;
     const x = xc + (radius * h(theta)) / hEdge;
     const e = Math.sqrt(Math.max(0, 1 - ((x - xc) / radius) ** 2));
     const yTop = top + topDepth * radius * e;
     const yBottom = bottom + bottomDepth * radius * e;
-    const points = [0, 1, 2, 3].map((j) => project(map, x, yTop + ((yBottom - yTop) * j) / 3));
+    const [p0, p1, p2, p3] = [0, 1, 2, 3].map((j) =>
+      project(map, x, yTop + ((yBottom - yTop) * j) / 3),
+    );
+    const projected = p0 && p1 && p2 && p3;
     const u = (0.5 + theta / Math.PI) * content.width;
     for (let k = 0; k < height; k++) {
-      const t = k / HEIGHT_STEPS;
       const at = (k * width + i) * 2;
       uv[at] = u;
-      uv[at + 1] = t * content.height;
-      if (points.some((p) => !p)) continue;
-      const s = 1 - t;
-      const w = [s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t];
-      xy[at] = points.reduce((sum, p, j) => sum + w[j]! * p![0], 0);
-      xy[at + 1] = points.reduce((sum, p, j) => sum + w[j]! * p![1], 0);
+      uv[at + 1] = (k / HEIGHT_STEPS) * content.height;
+      if (!projected) continue;
+      const w = 4 * k;
+      xy[at] =
+        rowWeights[w]! * p0[0] +
+        rowWeights[w + 1]! * p1[0] +
+        rowWeights[w + 2]! * p2[0] +
+        rowWeights[w + 3]! * p3[0];
+      xy[at + 1] =
+        rowWeights[w]! * p0[1] +
+        rowWeights[w + 1]! * p1[1] +
+        rowWeights[w + 2]! * p2[1] +
+        rowWeights[w + 3]! * p3[1];
     }
   }
   return { width, height, xy, uv };

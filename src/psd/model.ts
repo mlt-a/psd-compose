@@ -96,6 +96,11 @@ const LEVEL_LABELS: Record<WarningLevel, string> = {
   notice: "notice",
 };
 
+/** What messages call a layer: its selector, or its name before selectors exist. */
+export function layerLabel(layer: { name: string; selector?: string }): string {
+  return layer.selector ?? layer.name;
+}
+
 /**
  * Builds a warning, so that every message reads `<level>: <feature> on "<layer>" (<detail>)`.
  */
@@ -106,7 +111,7 @@ export function createWarning(
   layer?: { id: number; name: string; selector?: string },
   detail?: string,
 ): Warning {
-  const on = layer ? ` on "${layer.selector ?? layer.name}"` : "";
+  const on = layer ? ` on "${layerLabel(layer)}"` : "";
   const message = `${LEVEL_LABELS[level]}: ${feature}${on}${detail ? ` (${detail})` : ""}`;
   return { code, level, feature, ...(layer && { layerId: layer.id }), message };
 }

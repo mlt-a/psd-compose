@@ -4,7 +4,7 @@ import type { Pyramid } from "../raster/sample.ts";
 import { contentOf, releaseContent } from "./content.ts";
 import { cylinderLattice, cylinderRecordOf } from "./cylinder.ts";
 import { drawLattices, marginBounds } from "./draw.ts";
-import type { SmartObjectPixels } from "./draw.ts";
+import type { Lattice, SmartObjectPixels } from "./draw.ts";
 import {
   applyFilters,
   filterMargin,
@@ -118,24 +118,11 @@ function compute(
     const filtered = hasFilters(layer);
     const margin = filtered ? filterMargin(layer, doc) : 0;
     const record = smart.warp.style === "cylinder" ? cylinderRecordOf(placed.warp) : undefined;
-    const pixels = record
-      ? drawLattices(
-          pyramid,
-          width,
-          height,
-          [cylinderLattice(record, smart.quad, { width, height })],
-          marginBounds(doc, margin),
-        )
-      : // Styles without a mesh of their own draw the content flat, in the quad.
-        warpToDocument(
-          pyramid,
-          width,
-          height,
-          meshGridOf(placed.warp) ?? identityGrid(),
-          smart.quad,
-          doc,
-          margin,
-        );
+    // Styles without a mesh of their own draw the content flat, in the quad.
+    const lattice = record
+      ? cylinderLattice(record, smart.quad, { width, height })
+      : meshLattice(meshGridOf(placed.warp) ?? identityGrid(), smart.quad);
+    const pixels = drawLattices(pyramid, width, height, [lattice], marginBounds(doc, margin));
     return { pixels: filtered ? applyFilters(layer, pixels, doc, margin) : pixels };
   } catch (error) {
     // A degenerate quad or hull has no homography: draw the stored pixels instead of failing.
@@ -146,8 +133,8 @@ function compute(
 }
 
 /**
- * Draws a texture through a mesh onto a quad. Photoshop stores the placement of a warped layer
- * as the quad that the hull of the control points (their bounding box) is mapped to.
+ * The lattice of a mesh placed on a quad. Photoshop stores the placement of a warped layer as
+ * the quad that the hull of the control points (their bounding box) is mapped to.
  *
  * The mesh is tessellated into cells, each split into two triangles from its top-left to its
  * bottom-right corner, filled with affine texture mapping. Two models place the vertices, and
@@ -159,6 +146,23 @@ function compute(
  *   and the Bezier surface is built from those. Projecting the surface instead misses by
  *   several pixels.
  */
+function meshLattice(grid: MeshGrid, quad: Quad): Lattice {
+  const hull = hullOf(grid);
+  const map = homography(rectCorners(hull.left, hull.top, hull.right, hull.bottom), quad);
+  if (!isIdentity(grid, hull)) {
+    const points = grid.points.map(([x, y]) => project(map, x, y) ?? OFF_HORIZON);
+    return tessellate({ ...grid, points }, WARP_DIVISIONS);
+  }
+  const mesh = tessellate(grid, PERSPECTIVE_DIVISIONS);
+  for (let i = 0; i < mesh.xy.length; i += 2) {
+    const p = project(map, mesh.xy[i]!, mesh.xy[i + 1]!) ?? OFF_HORIZON;
+    mesh.xy[i] = p[0];
+    mesh.xy[i + 1] = p[1];
+  }
+  return mesh;
+}
+
+/** Draws a texture through a mesh onto a quad, `margin` pixels beyond the canvas at most. */
 export function warpToDocument(
   texture: Pyramid,
   width: number,
@@ -166,23 +170,13 @@ export function warpToDocument(
   grid: MeshGrid,
   quad: Quad,
   canvas: { width: number; height: number },
-  /** How far outside the canvas the surface is drawn, in pixels. */
   margin = 0,
 ): SmartObjectPixels {
-  const limit = marginBounds(canvas, margin);
-  const hull = hullOf(grid);
-  const map = homography(rectCorners(hull.left, hull.top, hull.right, hull.bottom), quad);
-  let mesh;
-  if (isIdentity(grid, hull)) {
-    mesh = tessellate(grid, PERSPECTIVE_DIVISIONS);
-    for (let i = 0; i < mesh.xy.length; i += 2) {
-      const p = project(map, mesh.xy[i]!, mesh.xy[i + 1]!) ?? OFF_HORIZON;
-      mesh.xy[i] = p[0];
-      mesh.xy[i + 1] = p[1];
-    }
-  } else {
-    const points = grid.points.map(([x, y]) => project(map, x, y) ?? OFF_HORIZON);
-    mesh = tessellate({ ...grid, points }, WARP_DIVISIONS);
-  }
-  return drawLattices(texture, width, height, [mesh], limit);
+  return drawLattices(
+    texture,
+    width,
+    height,
+    [meshLattice(grid, quad)],
+    marginBounds(canvas, margin),
+  );
 }

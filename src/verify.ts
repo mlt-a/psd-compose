@@ -198,7 +198,8 @@ function missingFeatures(warnings: Warning[]): DocumentVerification["missing"] {
   return [...counts.values()];
 }
 
-export type Placement = "cylinder" | "mesh" | "perspective" | "plain";
+export const PLACEMENTS = ["perspective", "mesh", "cylinder", "plain"] as const;
+export type Placement = (typeof PLACEMENTS)[number];
 
 export interface LayerVerification {
   id: number;

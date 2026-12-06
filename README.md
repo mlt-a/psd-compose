@@ -31,13 +31,21 @@ calque -i mockup.psd --verify             # compare with the preview stored in t
 
 ### Describe: `calque -i <psd> [--json]`
 
-Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its selector, placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
+Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its [selector](#selectors), placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
 
 `--json` prints the [report](#the-report), without a render (so no `averageColor`).
 
-A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`. Only smart objects get a `name#n`: other layers take a name or `id:<n>`.
+### Selectors
 
-Mock-ups often hold several smart objects with one name, such as a hidden `Design#1` and a visible `Design#2`, or two visible `Screen` layers. `--replace` with the bare name targets all the visible ones. A layer is visible when it and its parent groups are. `name#n` and `id:<n>` target exactly one.
+`--replace` and `--hide` name a layer with a selector:
+
+- `id:<n>`: any layer, by its `id` in the report.
+- A name: any layer with that name.
+- `name#n`: the n-th smart object with a duplicated name, in panel order. Only smart objects get one.
+
+A name shared by several layers is an error that lists them, with one exception. In `--replace`, a name shared by several smart objects targets the visible ones. A layer is visible when it and its parent groups are. Mock-ups often hold a hidden `Design#1` and a visible `Design#2`, or two visible `Screen` layers. If none is visible, it is an error: pick one with `name#n` or `id:<n>`.
+
+`--replace` looks for a smart object first, then a fill layer. A name shared by both goes to the smart object: use `id:<n>` for the fill layer. An unknown selector lists the smart objects and the fill layers.
 
 ### Render: `calque -i <psd> -o <file> [options]`
 
@@ -49,18 +57,16 @@ calque -i mockup.psd -o out.png \
   --replace "Design=logo.svg" --fit contain --width 2000
 ```
 
-- `--replace "<smart object>=<source>"`: repeatable. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
+- `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
 - `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
-- `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`code: "cover"`, with the layer `id`) and never hides it unless you ask.
-- `--hide-covers`: hides every layer a `cover` warning names, in one command. Off by default. A warning names one layer at a time, so it repeats until none is left (hiding one instruction layer can uncover another). A smart object or a fill layer is never hidden: it is what `--replace` targets, and its warning stays. The report lists the ids in `hiddenCovers`.
+- `--hide <layer>`: repeatable. Hides any layer, group or not.
+- `--hide-covers`: hides the opaque instruction layers on top. See below.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
 - `--displacement-map <file>`: the map of a displace filter, when the PSD does not carry it.
 
-A `--replace` selector names a smart object first, then a fill layer. A name shared by both goes to the smart object: use `id:<n>` for the fill layer. An unknown or ambiguous selector lists the smart objects and the fill layers.
-
-A name shared by several smart objects replaces the visible ones. If none is visible, it is an error that lists the candidates: pick one with `name#n` or `id:<n>`. A name shared by several fill layers is always an error. `--hide` stays strict: a name shared by several layers is an error.
+Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). The report warns (`code: "cover"`, with the layer `id`) and never hides it unless you ask. `--hide-covers` hides every layer a `cover` warning names. It repeats until none is left: hiding one instruction layer can uncover another. A smart object or a fill layer is never hidden: it is what `--replace` targets, and its warning stays.
 
 `--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
@@ -82,9 +88,9 @@ Read the JSON on stdout, then open the PNG. The cycle:
 
 1. Describe the file: `calque -i mockup.psd --json`.
 2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
-3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: `--hide-covers` hides it (or `--hide id:<n>` for one layer).
-4. Render, covers included, in one command: `calque -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. A bare name replaces every visible smart object with that name: no need for one `--replace` per copy. `--hide-covers` makes the describe pass optional when you already know the smart object names.
-5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"` (or `id:<n>`). It takes only a `#rrggbb` color.
+3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: add `--hide-covers`.
+4. Render: `calque -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. One `--replace` covers every visible copy (see [Selectors](#selectors)).
+5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"`.
 6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 
 ### Compose the artwork
@@ -107,7 +113,7 @@ To set the position, a background color or several logos on one face, draw a wra
 calque -i mockup.psd -o out.png --replace "Design=wrapper.svg"
 ```
 
-This is the recommended way to set position, background and several logos. The wrapper already has the right ratio: use the default `--fit` or `--fit stretch`.
+The wrapper already has the right ratio: use the default `--fit` or `--fit stretch`.
 
 ## The report
 
@@ -120,10 +126,9 @@ This is the recommended way to set position, background and several logos. The w
 | `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
 | `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor)                       |
 | `replacements` | The replacements and recolors made so far, with the layers they changed                              |
-| `hiddenCovers` | Ids of the covering layers `--hide-covers` hid, top to bottom (empty otherwise)                      |
 | `warnings`     | See [Warnings](#warnings)                                                                            |
 
-Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover` warning names. A hidden covering layer stays in `layers` with `visible: false`, and its warning is gone.
+A hidden covering layer stays in `layers` with `visible: false`, and its warning is gone.
 
 ## Supported PSD features
 

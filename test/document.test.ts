@@ -7,8 +7,7 @@ import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
 import { SelectorError } from "../src/psd/selector.ts";
-import type { Raster } from "../src/raster/buffer.ts";
-import { fillLayer, guid, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
+import { fillLayer, guid, pixel, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const WHITE: [number, number, number, number] = [255, 255, 255, 255];
 
@@ -32,11 +31,6 @@ function placed(
       warp: { style: warpStyle },
     },
   };
-}
-
-function pixel(raster: Raster, x: number, y: number): number[] {
-  const i = (y * raster.width + x) * 4;
-  return [...raster.data.subarray(i, i + 4)];
 }
 
 // ag-psd lists layers bottom to top: the background comes first.
@@ -209,14 +203,12 @@ test("hideCovers hides each layer a cover warning names in turn, and nothing by 
   ];
   const untouched = await openOver(layers());
   assert.deepEqual(pixel(untouched.render(), 24, 24), [0, 255, 0, 255]);
-  assert.deepEqual(untouched.report().hiddenCovers, []);
 
   const doc = await openOver(layers());
   const ids = Object.fromEntries(doc.report().layers.map((l) => [l.name, l.id]));
   assert.deepEqual(doc.hideCovers(), [ids["Delete this layer"], ids["Second cover"]]);
   assert.deepEqual(doc.hideCovers(), []);
   const report = doc.report();
-  assert.deepEqual(report.hiddenCovers, [ids["Delete this layer"], ids["Second cover"]]);
   assert.ok(!report.warnings.some((w) => w.code === "cover"));
   assert.deepEqual(
     report.layers.map((l) => [l.name, l.visible]),
@@ -397,7 +389,7 @@ test("a recolor is refused on a gradient fill, a bad color or a layer that is no
   };
   const doc = await openOver([gradient as Layer, fillLayer("Tint", [255, 0, 0])]);
   assert.throws(() => doc.setFillColor("Ramp", "#00ff00"), /only solid colors/);
-  assert.throws(() => doc.setFillColor("Tint", "red"), /not a #rrggbb color/);
+  assert.throws(() => doc.setFillColor("Tint", "red"), /takes a #rrggbb color/);
   assert.throws(() => doc.setFillColor("Background", "#00ff00"), SelectorError);
   assert.deepEqual(doc.report().replacements, []);
 });

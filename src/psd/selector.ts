@@ -10,12 +10,16 @@ export function walkLayers<T extends { children?: T[] }>(
   }
 }
 
-export function smartObjectsIn(layers: Layer[]): Layer[] {
+function layersWhere(layers: Layer[], keep: (layer: Layer) => boolean): Layer[] {
   const found: Layer[] = [];
   walkLayers(layers, (layer) => {
-    if (layer.smartObject) found.push(layer);
+    if (keep(layer)) found.push(layer);
   });
   return found;
+}
+
+export function smartObjectsIn(layers: Layer[]): Layer[] {
+  return layersWhere(layers, (layer) => !!layer.smartObject);
 }
 
 export function smartObjects(doc: PsdDocument): Layer[] {
@@ -55,100 +59,82 @@ function visibleLayers(layers: Layer[], parentVisible = true, found = new Set<La
   return found;
 }
 
+function parseId(selector: string): number | undefined {
+  const byId = /^id:(\d+)$/.exec(selector);
+  return byId ? Number(byId[1]) : undefined;
+}
+
+/** `id:<n>` names one layer. Otherwise every layer whose smart object selector or name matches. */
+function matching(layers: Layer[], selector: string): Layer[] {
+  const id = parseId(selector);
+  if (id !== undefined) return layers.filter((layer) => layer.id === id);
+  return layers.filter((layer) => layer.selector === selector || layer.name === selector);
+}
+
+const LIST_MAX = 20;
+
+function list(layers: Layer[]): string {
+  const shown = layers.slice(0, LIST_MAX).map((l) => `"${l.selector ?? l.name}" (id:${l.id})`);
+  if (layers.length > LIST_MAX) shown.push(`and ${layers.length - LIST_MAX} more`);
+  return shown.join(", ") || "none";
+}
+
+function ambiguous(selector: string, candidates: Layer[], why = ""): SelectorError {
+  return new SelectorError(
+    `Ambiguous selector "${selector}"${why}, use one of: ${list(candidates)}`,
+  );
+}
+
+/** The one layer among `layers` that a selector names. No match or several is an error. */
+function resolveAmong(layers: Layer[], selector: string, what: string): Layer {
+  const matches = matching(layers, selector);
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) throw ambiguous(selector, matches);
+  throw new SelectorError(`No ${what} matches "${selector}". Available: ${list(layers)}`);
+}
+
 /**
  * The smart objects a selector designates. `id:<n>` and `name#n` name one. A bare name shared by
  * several smart objects designates the visible ones: an error when none is visible.
  */
 export function resolveSelector(doc: PsdDocument, selector: string): Layer[] {
   const objects = smartObjects(doc);
-  const byId = /^id:(\d+)$/.exec(selector);
-  if (byId) {
-    const found = objects.find((layer) => layer.id === Number(byId[1]));
-    if (!found) throw new SelectorError(`No smart object with ${selector}`);
-    return [found];
-  }
-  const exact = objects.filter((layer) => layer.selector === selector);
-  if (exact.length === 1) return exact;
   const sameName = objects.filter((layer) => layer.name === selector);
-  if (sameName.length > 1) {
-    const visible = visibleLayers(doc.layers);
-    const shown = sameName.filter((layer) => visible.has(layer));
-    if (shown.length > 0) return shown;
-    const candidates = sameName.map((layer) => `"${layer.selector}" (id:${layer.id})`).join(", ");
-    throw new SelectorError(
-      `Ambiguous selector "${selector}": none of the smart objects with this name is visible, use one of: ${candidates}`,
-    );
-  }
-  const available = objects.map((layer) => `"${layer.selector}"`).join(", ") || "none";
-  throw new SelectorError(`No smart object matches "${selector}". Available: ${available}`);
+  if (sameName.length < 2) return [resolveAmong(objects, selector, "smart object")];
+  const visible = visibleLayers(doc.layers);
+  const shown = sameName.filter((layer) => visible.has(layer));
+  if (shown.length > 0) return shown;
+  throw ambiguous(selector, sameName, ": none of the smart objects with this name is visible");
 }
 
-/**
- * Finds any layer, group or not, by `id:<n>`, smart object selector or name. A name shared by
- * several layers is an error that lists them.
- */
+/** Finds any layer, group or not. A name shared by several layers is an error that lists them. */
 export function resolveLayer(doc: PsdDocument, selector: string): Layer {
-  const all: Layer[] = [];
-  walkLayers(doc.layers, (layer) => all.push(layer));
-  const byId = /^id:(\d+)$/.exec(selector);
-  if (byId) {
-    const found = all.find((layer) => layer.id === Number(byId[1]));
-    if (!found) throw new SelectorError(`No layer with ${selector}`);
-    return found;
-  }
-  const matches = all.filter((layer) => layer.selector === selector || layer.name === selector);
-  if (matches.length === 1) return matches[0]!;
-  if (matches.length > 1) {
-    const candidates = matches.map((l) => `"${l.selector ?? l.name}" (id:${l.id})`).join(", ");
-    throw new SelectorError(`Ambiguous selector "${selector}", use one of: ${candidates}`);
-  }
-  throw new SelectorError(`No layer matches "${selector}"`);
+  return resolveAmong(
+    layersWhere(doc.layers, () => true),
+    selector,
+    "layer",
+  );
 }
 
 export function fillLayers(doc: PsdDocument): Layer[] {
-  const found: Layer[] = [];
-  walkLayers(doc.layers, (layer) => {
-    if (layer.kind === "fill") found.push(layer);
-  });
-  return found;
+  return layersWhere(doc.layers, (layer) => layer.kind === "fill");
 }
 
-function matchesFill(layer: Layer, selector: string): boolean {
-  const byId = /^id:(\d+)$/.exec(selector);
-  return byId ? layer.id === Number(byId[1]) : layer.name === selector;
-}
-
-/** Finds a fill layer (`kind === "fill"`, of any type) by name or `id:<n>`. */
+/** Finds a fill layer (`kind === "fill"`, of any type). It has no `name#n`: a name or `id:<n>`. */
 export function resolveFill(doc: PsdDocument, selector: string): Layer {
-  const fills = fillLayers(doc);
-  const matches = fills.filter((layer) => matchesFill(layer, selector));
-  if (matches.length === 1) return matches[0]!;
-  if (matches.length > 1) {
-    const candidates = matches.map((l) => `"${l.name}" (id:${l.id})`).join(", ");
-    throw new SelectorError(`Ambiguous selector "${selector}", use one of: ${candidates}`);
-  }
-  const available = fills.map((l) => `"${l.name}" (id:${l.id})`).join(", ") || "none";
-  throw new SelectorError(`No fill layer matches "${selector}". Available: ${available}`);
+  return resolveAmong(fillLayers(doc), selector, "fill layer");
 }
-
-export type ReplaceTarget =
-  | { kind: "smart-object"; layers: Layer[] }
-  | { kind: "fill"; layer: Layer };
 
 /**
- * What `--replace` targets: a smart object when the selector matches one, else a fill layer. So
- * a smart object wins a name shared with a fill layer, and `id:<n>` reaches either.
+ * What `--replace` targets: the smart objects a selector designates, else one fill layer. So a
+ * smart object wins a name shared with a fill layer, and `id:<n>` reaches either.
  */
-export function resolveReplaceTarget(doc: PsdDocument, selector: string): ReplaceTarget {
+export function resolveReplaceTarget(doc: PsdDocument, selector: string): Layer[] {
   const objects = smartObjects(doc);
-  const isSmart = objects.some((l) => l.selector === selector || matchesFill(l, selector));
-  if (isSmart) return { kind: "smart-object", layers: resolveSelector(doc, selector) };
-  if (fillLayers(doc).some((layer) => matchesFill(layer, selector))) {
-    return { kind: "fill", layer: resolveFill(doc, selector) };
-  }
-  const list = (layers: Layer[]) =>
-    layers.map((l) => `"${l.selector ?? l.name}" (id:${l.id})`).join(", ") || "none";
+  if (matching(objects, selector).length > 0) return resolveSelector(doc, selector);
+  const fills = fillLayers(doc);
+  if (matching(fills, selector).length > 0) return [resolveAmong(fills, selector, "fill layer")];
   throw new SelectorError(
-    `No smart object or fill layer matches "${selector}". Smart objects: ${list(objects)}. Fill layers: ${list(fillLayers(doc))}`,
+    `No smart object or fill layer matches "${selector}". Smart objects: ${list(objects)}. Fill layers: ${list(fills)}`,
   );
 }

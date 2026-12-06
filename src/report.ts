@@ -51,8 +51,6 @@ export interface DocumentReport {
   smartObjects: SmartObjectSummary[];
   fills: { id: number; name: string; color: string }[];
   replacements: Replacement[];
-  /** Ids of the covering layers hidden by `hideCovers`, in the order they were hidden. */
-  hiddenCovers: number[];
   warnings: Warning[];
 }
 
@@ -64,10 +62,7 @@ export function buildReport(
   doc: PsdDocument,
   render: Raster | undefined,
   replacements: Replacement[],
-  {
-    storedPixels = false,
-    hiddenCovers = [],
-  }: { storedPixels?: boolean; hiddenCovers?: number[] } = {},
+  { storedPixels = false }: { storedPixels?: boolean } = {},
 ): DocumentReport {
   const smartObjects: SmartObjectSummary[] = [];
   const fills: DocumentReport["fills"] = [];
@@ -104,7 +99,6 @@ export function buildReport(
     smartObjects,
     fills,
     replacements,
-    hiddenCovers,
     warnings: cover ? [...doc.warnings, cover] : doc.warnings,
   };
 }

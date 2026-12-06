@@ -1,12 +1,18 @@
 import { renderDocument } from "./composite/compose.ts";
-import { rasterizeSource, writeImage } from "./image-io.ts";
+import { loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
-import { createWarning } from "./psd/model.ts";
+import { createWarning, isHexColor } from "./psd/model.ts";
 import type { Layer, PsdDocument } from "./psd/model.ts";
-import { coverCandidate, coveringLayer } from "./psd/cover.ts";
-import { linkDecodedImage } from "./psd/pixels.ts";
+import { coverCandidate, isOpaque } from "./psd/cover.ts";
+import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
-import { resolveFill, resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
+import {
+  resolveFill,
+  resolveLayer,
+  resolveReplaceTarget,
+  resolveSelector,
+  smartObjects,
+} from "./psd/selector.ts";
 import { buildReport } from "./report.ts";
 import type { DocumentReport, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
@@ -25,7 +31,6 @@ export class Document {
   readonly psd: PsdDocument;
   readonly #storedPixels: boolean;
   readonly #replacements: Replacement[] = [];
-  readonly #hiddenCovers: number[] = [];
   #raster: Raster | undefined;
 
   private constructor(psd: PsdDocument, storedPixels: boolean) {
@@ -39,6 +44,21 @@ export class Document {
   }
 
   /**
+   * Replaces what a selector designates (see `resolveReplaceTarget`): the content of smart
+   * objects, or the color of a fill layer.
+   */
+  async replace(
+    selector: string,
+    source: string | Uint8Array,
+    options: { fit?: Fit } = {},
+  ): Promise<Replacement> {
+    const targets = resolveReplaceTarget(this.psd, selector);
+    return targets[0]!.kind === "fill"
+      ? this.#recolor(selector, targets[0]!, source)
+      : this.#replaceContent(selector, targets, source, options);
+  }
+
+  /**
    * Replaces the content of the smart objects a selector designates (see `resolveSelector`: a
    * bare name shared by several smart objects designates the visible ones). The source is drawn
    * at the size of the content, so that the placement (perspective, mesh) applies to it as to the
@@ -47,47 +67,50 @@ export class Document {
   async replaceSmartObject(
     selector: string,
     source: string | Uint8Array,
-    { fit = "contain" }: { fit?: Fit } = {},
+    options: { fit?: Fit } = {},
+  ): Promise<Replacement> {
+    return this.#replaceContent(selector, resolveSelector(this.psd, selector), source, options);
+  }
+
+  async #replaceContent(
+    selector: string,
+    targets: Layer[],
+    source: string | Uint8Array,
+    { fit = "contain" }: { fit?: Fit },
   ): Promise<Replacement> {
     // The stored pixels are the old content: a replacement would change nothing on screen.
     if (this.#storedPixels) {
       throw new Error("Cannot replace the content of a smart object when drawing stored pixels");
     }
-    const targets = resolveSelector(this.psd, selector);
-    const ids = new Set(targets.flatMap((l) => [l.id, ...l.smartObject!.sharedWith]));
-    const affected = smartObjects(this.psd).filter((l) => ids.has(l.id));
+    // Layers that share a source have the same content.
+    const contents = new Map(targets.map((l) => [l.smartObject!.sourceId, l.smartObject!]));
+    const affected = smartObjects(this.psd).filter((l) => contents.has(l.smartObject!.sourceId));
     // A layer drawn from its stored pixels would keep the old content: refuse, do not skip it.
     for (const l of affected) {
-      const why = unrenderable(l);
+      const { contentWidth, contentHeight } = l.smartObject!;
+      const unsized = Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1;
+      const why = unrenderable(l) ?? (unsized ? "its size is unknown" : undefined);
       if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
     }
-    // One layer per distinct source: layers that share one have the same content size.
-    const bySource = new Map<string, Layer>();
-    for (const l of affected) {
-      const { sourceId, contentWidth, contentHeight } = l.smartObject!;
-      if (Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1) {
-        throw new Error(`Cannot replace the content of "${l.selector}": its size is unknown`);
-      }
-      if (!bySource.has(sourceId)) bySource.set(sourceId, l);
-    }
-    const bySize = new Map<string, Raster>();
-    const sourceWarnings: [Layer, Awaited<ReturnType<typeof rasterizeSource>>["warnings"]][] = [];
-    for (const [sourceId, l] of bySource) {
-      const width = Math.round(l.smartObject!.contentWidth);
-      const height = Math.round(l.smartObject!.contentHeight);
-      let raster = bySize.get(`${width}x${height}`);
-      if (!raster) {
-        // oxlint-disable-next-line no-await-in-loop
-        const drawn = await rasterizeSource(source, width, height, fit);
-        raster = drawn.raster;
-        bySize.set(`${width}x${height}`, raster);
-        sourceWarnings.push([l, drawn.warnings]);
-      }
+    const loaded = await loadSource(source);
+    // Draw every size before linking any: a failure must not leave the document half replaced.
+    const bySize = new Map<string, Promise<Raster>>();
+    const drawn = await Promise.all(
+      [...contents].map(async ([sourceId, { contentWidth, contentHeight }]) => {
+        const width = Math.round(contentWidth);
+        const height = Math.round(contentHeight);
+        const size = `${width}x${height}`;
+        if (!bySize.has(size)) bySize.set(size, rasterizeSource(loaded, width, height, fit));
+        return [sourceId, await bySize.get(size)!] as const;
+      }),
+    );
+    for (const [sourceId, raster] of drawn) {
       linkDecodedImage(this.psd, sourceId, raster);
       invalidateContent(this.psd, sourceId);
     }
     for (const l of affected) invalidateRender(l);
     // What was said about the old content no longer applies.
+    const ids = new Set(affected.map((l) => l.id));
     this.psd.warnings = this.psd.warnings.filter(
       (w) =>
         !(
@@ -96,10 +119,8 @@ export class Document {
           (w.code === "smart-object" || w.code === "embedded" || w.code === "source")
         ),
     );
-    for (const [l, warnings] of sourceWarnings) {
-      for (const { level, feature, detail } of warnings) {
-        this.psd.warnings.push(createWarning("source", level, feature, l, detail));
-      }
+    for (const { level, feature, detail } of loaded.warnings) {
+      this.psd.warnings.push(createWarning("source", level, feature, targets[0]!, detail));
     }
     this.#raster = undefined;
     const replacement = {
@@ -111,24 +132,30 @@ export class Document {
   }
 
   /**
-   * Changes the color of a solid color fill layer. Its stored pixels are ignored from then on:
-   * the layer is drawn from the new color, with its mask, opacity, clipping and blend mode.
+   * Changes the color of a solid color fill layer. Its stored pixels are dropped: the layer is
+   * drawn from the new color, with its mask, opacity, clipping and blend mode.
    */
   setFillColor(selector: string, color: string): Replacement {
+    return this.#recolor(selector, resolveFill(this.psd, selector), color);
+  }
+
+  #recolor(selector: string, layer: Layer, color: string | Uint8Array): Replacement {
     if (this.#storedPixels) {
       throw new Error("Cannot recolor a fill layer when drawing stored pixels");
     }
-    const layer = resolveFill(this.psd, selector);
     if (layer.fill?.type !== "color") {
       throw new Error(
         `Cannot recolor "${layer.name}": it is a ${layer.fill?.type ?? "unknown"} fill, only solid colors can change`,
       );
     }
-    const hex = color.trim().toLowerCase();
-    if (!/^#[0-9a-f]{6}$/.test(hex)) {
-      throw new Error(`Cannot recolor "${layer.name}": "${color}" is not a #rrggbb color`);
+    const hex = typeof color === "string" ? color.trim().toLowerCase() : "";
+    if (!isHexColor(hex)) {
+      throw new Error(
+        `Cannot recolor fill layer "${layer.name}": a fill layer takes a #rrggbb color`,
+      );
     }
-    layer.fill = { type: "color", color: hex, recolored: true };
+    layer.fill = { type: "color", color: hex };
+    forgetLayerImage(layer);
     this.#raster = undefined;
     const replacement = {
       selector,
@@ -154,12 +181,11 @@ export class Document {
   hideCovers(): number[] {
     const hidden: number[] = [];
     for (let pass = 0; pass < this.psd.layers.length; pass++) {
-      const layer = coveringLayer(this.psd);
-      if (!layer || layer.smartObject || layer.fill) break;
+      const layer = coverCandidate(this.psd);
+      if (!layer || layer.smartObject || layer.fill || !isOpaque(layer)) break;
       layer.visible = false;
       hidden.push(layer.id);
     }
-    this.#hiddenCovers.push(...hidden);
     this.#raster = undefined;
     return hidden;
   }
@@ -189,7 +215,6 @@ export class Document {
   report(): DocumentReport {
     return buildReport(this.psd, this.render(), this.#replacements, {
       storedPixels: this.#storedPixels,
-      hiddenCovers: this.#hiddenCovers,
     });
   }
 }

@@ -24,10 +24,15 @@ export function coverCandidate(doc: PsdDocument): Layer | undefined {
 /** The topmost visible layer when it is a plain opaque layer covering the document. */
 export function coveringLayer(doc: PsdDocument): Layer | undefined {
   const top = coverCandidate(doc);
-  const image = top && layerImage(top);
-  if (!top || !image) return undefined;
-  for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 255) return undefined;
-  return top;
+  return top && isOpaque(top) ? top : undefined;
+}
+
+/** Whether the stored pixels of a layer are all opaque. Scans the whole layer. */
+export function isOpaque(layer: Layer): boolean {
+  const image = layerImage(layer);
+  if (!image) return false;
+  for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 255) return false;
+  return true;
 }
 
 /** A top layer that hides everything under it is a mock-up instruction layer: hide it by choice. */

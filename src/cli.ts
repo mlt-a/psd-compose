@@ -4,7 +4,6 @@ import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
 import type { Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
-import { resolveReplaceTarget } from "./psd/selector.ts";
 import { formatInspect, formatVerify } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
@@ -18,8 +17,8 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
       --hide <layer>       Hide a layer (repeatable, applied before the replacements)
-      --hide-covers        Hide the opaque instruction layers on top ("Delete this layer"),
-                           the ones a "cover" warning names (before --hide and --replace)
+      --hide-covers        Hide the layers a "cover" warning names ("Delete this layer"),
+                           before --hide and --replace
       --fit contain|cover|stretch
                            How a replacement fills the content (default: contain)
       --width <n>          Resize the output to n pixels wide, ratio kept
@@ -34,9 +33,10 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
 smart object content (see "content" when describing). A fill layer only takes a #rrggbb color.
-A layer is a name, name#n or id:<n>. For --replace, a smart object wins over a fill layer
-with the same name. A name shared by several smart objects replaces the visible ones, and fails
-when none is visible: use name#n or id:<n> to pick one.
+
+A layer is a name or id:<n>. A duplicated smart object name also takes name#n. A shared name
+is an error, except in --replace: it targets the visible smart objects with that name. A smart
+object wins over a fill layer with the same name.
 
 A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
 --displacement-map.
@@ -164,19 +164,9 @@ async function main(argv: string[]): Promise<number> {
   if (values["hide-covers"]) doc.hideCovers();
   for (const layer of values.hide ?? []) doc.setVisible(layer, false);
   for (const [selector, source] of replacements) {
-    const target = resolveReplaceTarget(doc.psd, selector);
-    if (target.kind === "fill") {
-      if (!/^#[0-9a-f]{6}$/i.test(source.trim())) {
-        throw new Error(
-          `Cannot replace fill layer "${target.layer.name}" with "${source}": a fill layer takes a #rrggbb color`,
-        );
-      }
-      doc.setFillColor(selector, source);
-      continue;
-    }
     // In order: a later replacement of a shared source wins.
     // oxlint-disable-next-line no-await-in-loop
-    await doc.replaceSmartObject(selector, source, { fit });
+    await doc.replace(selector, source, { fit });
   }
   const written = await doc.export(output, { width });
   const report = doc.report();

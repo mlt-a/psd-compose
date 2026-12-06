@@ -6,6 +6,7 @@ import type { BlendMode, Layer, LinkedFile, PixelData, WarpStyle } from "ag-psd"
 import "../../src/psd/ag-runtime.ts";
 import { parsePsd } from "../../src/psd/read.ts";
 import type { PsdDocument } from "../../src/psd/model.ts";
+import type { Raster } from "../../src/raster/buffer.ts";
 
 const SIZE = 64;
 let placedCount = 1000;
@@ -60,6 +61,12 @@ export function smartObjectLayer(
       warp: { style: options.warpStyle ?? "none", values: options.warpValues },
     },
   };
+}
+
+/** The RGBA values at `x`, `y`. */
+export function pixel({ data, width }: Raster, x: number, y: number): number[] {
+  const i = (y * width + x) * 4;
+  return [...data.subarray(i, i + 4)];
 }
 
 export function linkedFile(id: string, name: string): LinkedFile {

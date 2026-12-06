@@ -1,6 +1,6 @@
 import type { BlendMode, PixelData } from "ag-psd";
 import { layerImage, previewImage } from "../psd/pixels.ts";
-import { createWarning } from "../psd/model.ts";
+import { createWarning, isHexColor } from "../psd/model.ts";
 import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
 import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
@@ -108,7 +108,7 @@ function maskOf(ctx: Context, layer: Layer): MaskPlane[] {
   let planes = ctx.masks.get(layer);
   if (!planes) {
     // A shape layer's stored pixels already carry its vector mask, antialiasing included.
-    const stored = layer.kind === "fill" && storedImage(layer);
+    const stored = layer.kind === "fill" && layerImage(layer);
     const vector = stored ? undefined : buildVectorMask(layer, ctx.doc.width, ctx.doc.height);
     planes = [buildMask(layer), vector].filter((plane) => plane !== undefined);
     ctx.masks.set(layer, planes);
@@ -209,14 +209,9 @@ function smartObjectPixels(ctx: Context, layer: Layer) {
   return undefined;
 }
 
-/** The pixels stored for a layer. A recolored fill layer has none: its color draws it. */
-function storedImage(layer: Layer) {
-  return layer.fill?.recolored ? undefined : layerImage(layer);
-}
-
 function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
   const rendered = layer.smartObject && smartObjectPixels(ctx, layer);
-  const image = rendered ? rendered.image : storedImage(layer);
+  const image = rendered ? rendered.image : layerImage(layer);
   const bounds = rendered ? rendered.bounds : layer.bounds;
   if (image && bounds) {
     const effect = patternOverlayOf(ctx.doc, layer);
@@ -224,9 +219,7 @@ function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
   }
   const color = layer.kind === "fill" ? layer.fill?.color : undefined;
   // The reader writes "unknown" for a color that is not RGB.
-  return color && /^#[0-9a-f]{6}$/i.test(color)
-    ? colorSource(ctx, color, layer.fillOpacity)
-    : undefined;
+  return color && isHexColor(color) ? colorSource(ctx, color, layer.fillOpacity) : undefined;
 }
 
 /** A fill layer without stored pixels: its color over the whole document. */

@@ -9,6 +9,7 @@ import sharp from "sharp";
 import {
   fillLayer,
   guid,
+  pixel,
   pixelLayer,
   smartObjectLayer,
   writeFixture,
@@ -94,14 +95,12 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
   const out = await outPath();
   const plain = calque("-i", psd, "-o", out, "--json");
   const before = JSON.parse(plain.stdout);
-  assert.deepEqual(before.hiddenCovers, []);
   assert.ok(before.warnings.some((w: { code: string }) => w.code === "cover"));
   assert.equal(before.layers[0].visible, true);
 
   const { status, stdout } = calque("-i", psd, "-o", out, "--hide-covers", "--json");
   assert.equal(status, 0);
   const after = JSON.parse(stdout);
-  assert.deepEqual(after.hiddenCovers, [before.layers[0].id]);
   assert.ok(!after.warnings.some((w: { code: string }) => w.code === "cover"));
   assert.deepEqual([after.layers[0].name, after.layers[0].visible], ["Delete this layer", false]);
 });
@@ -161,31 +160,6 @@ test("a name shared by smart objects that are all hidden exits 1 and lists the c
   assert.match(stderr, /Ambiguous selector "Logo".*"Logo#1" \(id:\d+\), "Logo#2"/);
 });
 
-test("a name shared by smart objects replaces the visible ones in one entry", async () => {
-  const psd = await writeFixture([
-    pixelLayer("Background"),
-    smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
-    smartObjectLayer("Logo", { sourceId: guid(2), x: 20 }),
-    smartObjectLayer("Logo", { sourceId: guid(3), x: 40 }),
-  ]);
-  const { status, stdout } = calque(
-    "-i",
-    psd,
-    "-o",
-    await outPath(),
-    "--json",
-    "--replace",
-    "Logo=#ff0000",
-  );
-  assert.equal(status, 0);
-  const { replacements } = JSON.parse(stdout);
-  assert.equal(replacements.length, 1);
-  assert.deepEqual(
-    replacements[0].affectedLayers.map((l: { selector: string }) => l.selector),
-    ["Logo#1", "Logo#2"],
-  );
-});
-
 test("--help prints the usage on stdout and exits 0", () => {
   const { status, stdout } = calque("--help");
   assert.equal(status, 0);
@@ -231,10 +205,10 @@ test("--replace recolors a fill layer and a smart object in command-line order",
     report.replacements.map((r: { selector: string }) => r.selector),
     ["Tint", "Logo", "Tint"],
   );
-  const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+  const { data, info } = await sharp(out).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const raster = { width: info.width, height: info.height, data: new Uint8ClampedArray(data) };
   // Away from the Logo: the recolored fill, not its stored green.
-  const at = (40 * info.width + 40) * info.channels;
-  assert.deepEqual([...data.subarray(at, at + 3)], [0, 0, 255]);
+  assert.deepEqual(pixel(raster, 40, 40), [0, 0, 255, 255]);
 });
 
 test("--replace refuses a file or SVG text on a fill layer, and lists the targets of an unknown one", async () => {

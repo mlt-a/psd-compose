@@ -63,8 +63,7 @@ export interface Layer {
   vectorMask: boolean;
   /** Enabled layer effects, by name. */
   effects: string[];
-  /** `recolored`: the color was changed, so the stored pixels no longer apply. */
-  fill?: { type: string; color?: string; recolored?: boolean };
+  fill?: { type: string; color?: string };
   adjustment?: string;
   smartObject?: SmartObjectInfo;
   /** Top to bottom, as in the Photoshop layers panel. */
@@ -96,6 +95,10 @@ const LEVEL_LABELS: Record<WarningLevel, string> = {
   approximate: "approximate",
   notice: "notice",
 };
+
+export function isHexColor(text: string): boolean {
+  return /^#[0-9a-f]{6}$/i.test(text);
+}
 
 /** What messages call a layer: its selector, or its name before selectors exist. */
 export function layerLabel(layer: { name: string; selector?: string }): string {

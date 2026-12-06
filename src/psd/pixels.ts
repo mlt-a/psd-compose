@@ -89,6 +89,12 @@ export function linkDecodedImage(doc: PsdDocument, sourceId: string, raster: Ras
   decodedImages.set(doc, images);
 }
 
+/** Drops the stored pixels of a layer, so that it is drawn from its model (a recolored fill). */
+export function forgetLayerImage(layer: Layer): void {
+  const ag = layers.get(layer);
+  if (ag) delete ag.imageData;
+}
+
 export function decodedImage(doc: PsdDocument, sourceId: string): Raster | undefined {
   return decodedImages.get(doc)?.get(sourceId);
 }

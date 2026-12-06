@@ -13,6 +13,7 @@ import { warpToDocument } from "../src/smart-object/render.ts";
 import {
   guid,
   linkedFile,
+  pixel,
   pixelLayer,
   smartObjectLayer,
   writeFixture,
@@ -25,10 +26,6 @@ function raster(width: number, height: number, color: (x: number, y: number) => 
   }
   return { width, height, data };
 }
-
-const pixel = ({ data, width }: Raster, x: number, y: number) => [
-  ...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4),
-];
 
 const canvas = { width: 64, height: 64 };
 

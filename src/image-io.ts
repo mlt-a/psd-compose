@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { Resvg } from "@resvg/resvg-js";
 import sharp from "sharp";
 import type { CreateRaw } from "sharp";
+import { isHexColor } from "./psd/model.ts";
 import type { WarningLevel } from "./psd/model.ts";
 import type { Raster } from "./raster/buffer.ts";
 
@@ -61,45 +62,47 @@ export interface SourceWarning {
   detail?: string;
 }
 
-export interface RasterizedSource {
-  raster: Raster;
+/** A replacement source, read and parsed once, then drawn at each size it is needed. */
+export interface LoadedSource {
+  color?: string;
+  /** PNG or JPEG bytes. */
+  image?: Uint8Array;
+  /** Relative `<image href>` already made absolute. `width` and `height`: its natural size. */
+  svg?: { text: string; width: number; height: number };
   warnings: SourceWarning[];
 }
 
 /**
- * Draws a replacement source at `width` by `height`. A source is a `#rrggbb` color, SVG text,
- * the path of an SVG, PNG or JPEG file, or the bytes of one of those files. Relative
- * `<image href>` in an SVG resolve from the folder of the SVG file, else from the working
- * directory.
+ * Reads a replacement source: a `#rrggbb` color, SVG text, the path of an SVG, PNG or JPEG file,
+ * or the bytes of one of those files. Relative `<image href>` in an SVG resolve from the folder
+ * of the SVG file, else from the working directory.
  */
+export async function loadSource(source: string | Uint8Array): Promise<LoadedSource> {
+  if (typeof source === "string" && isHexColor(source.trim())) {
+    return { color: source.trim(), warnings: [] };
+  }
+  const path = typeof source === "string" && !source.trimStart().startsWith("<") ? source : "";
+  const bytes =
+    typeof source !== "string" ? source : path ? await readFile(path) : Buffer.from(source);
+  const format = sniffFormat(bytes);
+  if (format === "png" || format === "jpeg") return { image: bytes, warnings: [] };
+  const text = Buffer.from(bytes).toString("utf8");
+  if (!/<svg[\s>]/.test(text)) {
+    throw new Error("the source is not a #rrggbb color, an SVG, a PNG or a JPEG image");
+  }
+  return loadSvg(text, path ? dirname(resolve(path)) : process.cwd());
+}
+
+/** Draws a loaded source at `width` by `height`. */
 export async function rasterizeSource(
-  source: string | Uint8Array,
+  { color, image, svg }: LoadedSource,
   width: number,
   height: number,
   fit: Fit,
-): Promise<RasterizedSource> {
-  if (typeof source === "string" && /^#[0-9a-f]{6}$/i.test(source.trim())) {
-    return { raster: solid(source.trim(), width, height), warnings: [] };
-  }
-  const baseDir =
-    typeof source === "string" && !source.trimStart().startsWith("<")
-      ? dirname(resolve(source))
-      : process.cwd();
-  const bytes =
-    typeof source !== "string"
-      ? source
-      : source.trimStart().startsWith("<")
-        ? Buffer.from(source)
-        : await readFile(source);
-  const format = sniffFormat(bytes);
-  const isImage = format === "png" || format === "jpeg";
-  const text = isImage ? "" : Buffer.from(bytes).toString("utf8");
-  if (!isImage && !/<svg[\s>]/.test(text)) {
-    throw new Error("the source is not a #rrggbb color, an SVG, a PNG or a JPEG image");
-  }
-  const svg = isImage ? undefined : drawSvg(text, width, height, fit, baseDir);
-  const input = svg ? svg.pixels : bytes;
-  const { data, info } = await sharp(input, svg && { raw: svg.raw })
+): Promise<Raster> {
+  if (color) return solid(color, width, height);
+  const drawn = svg && drawSvg(svg, width, height, fit);
+  const { data, info } = await sharp(drawn ? drawn.pixels : image, drawn && { raw: drawn.raw })
     // Photos carry their orientation in EXIF: draw them as they are shown.
     .rotate()
     .ensureAlpha()
@@ -111,12 +114,11 @@ export async function rasterizeSource(
     })
     .raw()
     .toBuffer({ resolveWithObject: true });
-  const raster = {
+  return {
     width: info.width,
     height: info.height,
     data: new Uint8ClampedArray(data.buffer, data.byteOffset, data.byteLength),
   };
-  return { raster, warnings: svg?.warnings ?? [] };
 }
 
 function solid(hex: string, width: number, height: number): Raster {
@@ -126,32 +128,36 @@ function solid(hex: string, width: number, height: number): Raster {
   return { width, height, data };
 }
 
-/**
- * Rasterizes an SVG at the scale the fit needs, so that it is drawn sharp and not enlarged
- * afterwards. System fonts are off: the result must not depend on the machine.
- */
-function drawSvg(source: string, width: number, height: number, fit: Fit, baseDir: string) {
+// System fonts are off: the result must not depend on the machine.
+const font = { loadSystemFonts: false };
+
+function loadSvg(source: string, baseDir: string): LoadedSource {
   const { text, missing } = anchorImages(source, baseDir);
-  const font = { loadSystemFonts: false };
-  const options = { font };
-  const natural = new Resvg(text, options);
-  const scale = {
-    contain: Math.min(width / natural.width, height / natural.height),
-    cover: Math.max(width / natural.width, height / natural.height),
-    stretch: width / natural.width,
-  }[fit];
-  const target = Math.max(1, Math.round(natural.width * scale));
-  const image = new Resvg(text, { ...options, fitTo: { mode: "width", value: target } }).render();
+  const { width, height } = new Resvg(text, { font });
   const warnings: SourceWarning[] = /<text[\s>]/.test(text)
     ? [{ level: "unsupported", feature: "SVG text", detail: "convert it to paths" }]
     : [];
   for (const href of missing) {
     warnings.push({ level: "unsupported", feature: "SVG image not found", detail: href });
   }
+  return { svg: { text, width, height }, warnings };
+}
+
+/**
+ * Rasterizes an SVG at the scale the fit needs, so that it is drawn sharp and not enlarged
+ * afterwards.
+ */
+function drawSvg(svg: NonNullable<LoadedSource["svg"]>, width: number, height: number, fit: Fit) {
+  const scale = {
+    contain: Math.min(width / svg.width, height / svg.height),
+    cover: Math.max(width / svg.width, height / svg.height),
+    stretch: width / svg.width,
+  }[fit];
+  const target = Math.max(1, Math.round(svg.width * scale));
+  const image = new Resvg(svg.text, { font, fitTo: { mode: "width", value: target } }).render();
   return {
     pixels: unpremultiply(image.pixels),
     raw: { width: image.width, height: image.height, channels: 4 } as CreateRaw,
-    warnings,
   };
 }
 
@@ -164,15 +170,27 @@ const IMAGE_HREF = /(<image\b[^>]*?\s(?:xlink:)?href\s*=\s*)(["'])(.*?)\2/gs;
  * Data, web and file URIs are left alone.
  */
 function anchorImages(text: string, baseDir: string): { text: string; missing: string[] } {
-  const missing = new Set<string>();
+  const paths = new Map<string, string>();
   const anchored = text.replace(IMAGE_HREF, (whole, head: string, quote: string, href: string) => {
     if (/^(data|https?|file):/i.test(href)) return whole;
-    const path = resolve(baseDir, href);
-    if (!existsSync(path)) missing.add(href);
-    const escaped = path.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    // The attribute holds XML text: the file name is the decoded value.
+    const decoded = href
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&amp;/g, "&");
+    const path = resolve(baseDir, decoded);
+    paths.set(href, path);
+    const escaped = path
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
     return `${head}${quote}${escaped}${quote}`;
   });
-  return { text: anchored, missing: [...missing] };
+  const missing = [...paths].filter(([, path]) => !existsSync(path)).map(([href]) => href);
+  return { text: anchored, missing };
 }
 
 /** resvg returns premultiplied RGBA. */

@@ -1,5 +1,5 @@
 import type { BlendMode, PixelData } from "ag-psd";
-import { layerImage, previewImage } from "../psd/pixels.ts";
+import { bevelData, layerImage, previewImage } from "../psd/pixels.ts";
 import { createWarning, isHexColor } from "../psd/model.ts";
 import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
@@ -396,8 +396,21 @@ function drawEffects(
   mask: MaskPlane[],
   options: DrawOptions,
 ): void {
+  if (!bevelData(layer)) return;
   const pixels = layerPixels(ctx, layer);
-  if (!pixels) return;
+  if (!pixels) {
+    // The relief is drawn from the layer's own pixels: a color fill or a recolored shape has none.
+    const warning = createWarning(
+      "effect",
+      "unsupported",
+      "bevel and emboss without pixels",
+      layer,
+    );
+    if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === warning.message)) {
+      ctx.doc.warnings.push(warning);
+    }
+    return;
+  }
   for (const pass of bevelPasses(ctx.doc, layer, pixels.image, pixels.bounds)) {
     blendSource(ctx, dst, pass.source, mask, { ...options, mode: pass.mode });
   }

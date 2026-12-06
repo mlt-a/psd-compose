@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { guid, pixelLayer, smartObjectLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const CLI = join(import.meta.dirname, "../src/cli.ts");
+const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8"));
 
 function calque(...args: string[]) {
   const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], {
@@ -61,6 +62,43 @@ test("--replace, --hide and --width without -o are usage errors", async () => {
   }
 });
 
+test("--hide, --replace, --fit and --width with --verify get a dedicated usage error", async () => {
+  const psd = await fixture();
+  for (const option of [
+    ["--hide", "Logo"],
+    ["--replace", "Logo=#ff0000"],
+    ["--fit", "cover"],
+    ["--width", "32"],
+  ]) {
+    const { status, stderr } = calque("-i", psd, "--verify", ...option);
+    assert.equal(status, 2, option.join(" "));
+    assert.match(stderr, /cannot be combined with --verify/);
+    assert.doesNotMatch(stderr, /needs -o/);
+  }
+});
+
+test("--stored-pixels and --displacement-map need -o or --verify", async () => {
+  const psd = await fixture();
+  for (const option of [["--stored-pixels"], ["--displacement-map", "map.png"]]) {
+    const { status, stderr } = calque("-i", psd, ...option);
+    assert.equal(status, 2, option.join(" "));
+    assert.match(stderr, /needs -o <file> or --verify/);
+  }
+});
+
+test("a bad --width or --fit is a usage error", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  for (const option of [
+    ["--width", "0"],
+    ["--width", "1.5"],
+    ["--fit", "fill"],
+  ]) {
+    const { status } = calque("-i", psd, "-o", out, ...option);
+    assert.equal(status, 2, option.join(" "));
+  }
+});
+
 test("--verify with -o is a usage error", async () => {
   const out = await outPath();
   const { status } = calque("-i", await fixture(), "--verify", "-o", out);
@@ -92,4 +130,22 @@ test("an ambiguous selector exits 1 and lists the candidates", async () => {
   const { status, stderr } = calque("-i", psd, "-o", await outPath(), "--replace", "Logo=#ff0000");
   assert.equal(status, 1);
   assert.match(stderr, /Ambiguous selector "Logo", use one of: "Logo#1" \(id:\d+\), "Logo#2"/);
+});
+
+test("--help prints the usage on stdout and exits 0", () => {
+  const { status, stdout } = calque("--help");
+  assert.equal(status, 0);
+  assert.match(stdout, /Usage: calque -i/);
+});
+
+test("--version prints the package version and exits 0", () => {
+  const { status, stdout } = calque("--version");
+  assert.equal(status, 0);
+  assert.equal(stdout, `${pkg.version}\n`);
+});
+
+test("no argument prints the usage and exits 2", () => {
+  const { status, stdout } = calque();
+  assert.equal(status, 2);
+  assert.match(stdout, /Usage: calque -i/);
 });

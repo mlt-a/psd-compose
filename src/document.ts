@@ -140,7 +140,7 @@ export interface ExportedFile {
 }
 
 /**
- * The report of a PSD without a render, for `inspect`. Pixels are read only when the top layer
+ * The report of a PSD without a render, for describing a file. Pixels are read only when the top layer
  * could cover the document: that is the one case that needs them.
  */
 export async function inspectFile(

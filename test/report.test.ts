@@ -50,7 +50,7 @@ async function cliJson(...args: string[]) {
   return JSON.parse(stdout);
 }
 
-test("inspect and render report the same keys", async () => {
+test("describing and rendering report the same keys", async () => {
   const path = await fixture();
   const out = join(await mkdtemp(join(tmpdir(), "calque-")), "out.png");
   const inspected = await cliJson("-i", path, "--json");
@@ -60,7 +60,7 @@ test("inspect and render report the same keys", async () => {
   const expected = reportKeys(rendered).toSorted();
   assert.deepEqual(reportKeys(inspected).toSorted(), expected);
 
-  // Inspect draws nothing, so only the mean color is missing from a smart object.
+  // Describing draws nothing, so only the mean color is missing from a smart object.
   const smartKeys = (r: { smartObjects: object[] }) =>
     Object.keys(r.smartObjects[0]!)
       .filter((k) => k !== "averageColor")

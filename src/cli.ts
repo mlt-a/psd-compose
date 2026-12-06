@@ -89,7 +89,9 @@ async function main(argv: string[]): Promise<number> {
   const input = values.input;
   if (!input) throw new UsageError("-i <psd> is required");
 
-  const render = values.output !== undefined;
+  const output = values.output;
+  if (output === "") throw new UsageError("-o needs a file path");
+  const render = output !== undefined;
   if (values.verify && render) throw new UsageError("--verify and -o cannot be combined");
   if (!render) {
     const needsOutput = [
@@ -98,7 +100,14 @@ async function main(argv: string[]): Promise<number> {
       values.fit !== undefined && "--fit",
       values.width !== undefined && "--width",
     ].filter(Boolean);
-    if (needsOutput.length > 0) throw new UsageError(`${needsOutput.join(", ")} needs -o <file>`);
+    if (needsOutput.length > 0) {
+      const options = needsOutput.join(", ");
+      throw new UsageError(
+        values.verify
+          ? `${options} render an image and cannot be combined with --verify`
+          : `${options} needs -o <file>`,
+      );
+    }
   }
   if (!render && !values.verify) {
     const unused = [
@@ -149,7 +158,7 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replaceSmartObject(selector, source, { fit });
   }
-  const written = await doc.export(values.output!, { width });
+  const written = await doc.export(output, { width });
   const report = doc.report();
   process.stdout.write(
     values.json

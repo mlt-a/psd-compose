@@ -158,8 +158,8 @@ Every constant tuned against these measures, with the figure it reached and what
 
 Two limits to know:
 
-- The document oracle only works for files whose stored preview shows the mock-up. Many mock-ups store a preview of their instruction layer, or a blank page: `verify` says so and compares nothing.
-- Features marked "approximated" in the table can pass or fail the bar. `verify` lists the unsupported and approximate features of each file.
+- The document oracle only works for files whose stored preview shows the mock-up. Many mock-ups store a preview of their instruction layer, or a blank page: `--verify` says so and compares nothing.
+- Features marked "approximated" in the table can pass or fail the bar. `--verify` lists the unsupported and approximate features of each file.
 
 ## Development
 
@@ -169,7 +169,7 @@ pnpm check
 
 Tests build synthetic PSD files in a temporary directory. No PSD file is committed.
 
-To run `verify` on a folder of PSD files you own, set `CALQUE_CORPUS`:
+To run `--verify` on a folder of PSD files you own, set `CALQUE_CORPUS`:
 
 ```sh
 CALQUE_CORPUS=/path/to/psd-folder pnpm corpus

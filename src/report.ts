@@ -55,7 +55,7 @@ export interface DocumentReport {
 }
 
 /**
- * Summarizes the document as it stands. `render` is its composite: without it (inspect), smart
+ * Summarizes the document as it stands. `render` is its composite: without it (describing), smart
  * objects carry no `averageColor`. `storedPixels` says that nothing can be replaced.
  */
 export function buildReport(

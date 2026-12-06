@@ -55,3 +55,14 @@ export function rectCorners(left: number, top: number, right: number, bottom: nu
     [left, bottom],
   ];
 }
+
+/** The lengths of the sides of a quad: top, right, bottom, left. */
+export function sides([a, b, c, d]: Quad): [number, number, number, number] {
+  const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
+  return [length(a, b), length(b, c), length(c, d), length(d, a)];
+}
+
+/** The mean length of the sides of a quad. */
+export function meanSide(quad: Quad): number {
+  return sides(quad).reduce((sum, side) => sum + side, 0) / 4;
+}

@@ -64,6 +64,8 @@ psd-compose -i mockup.psd -o out.png \
 
 - `--replace "<layer>=<source>"`: repeatable. A smart object takes the source below; a fill layer takes only a `#rrggbb` color. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original. An SVG placed larger than its content is drawn at a whole multiple of that size, two pixels or more per document pixel of its placement (4096 px per side at most).
 - `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
+- `--embroider "<layer>[@thread=<px>,angle=<deg>]"`: repeatable. Turns the content of a smart object into an embroidered logo: its colors are modulated by rows of stitches laid in bricks, its shape is domed by a light from the upper left, and a short shadow falls to the lower right. The shape of the logo is kept. `thread` is the width of a thread in document pixels (default 2), so the stitching keeps its scale whatever the size of the content; `angle` is the direction of the threads in degrees (default 45). The options are the text after the last `@` when it starts with `thread=` or `angle=`. It works on the content the file holds or the one a `--replace` put there, before the perspective and any `--displace`. Layers that share a source share the stitching, scaled by the first one that matches. The shadow stays inside the content: give a logo that touches the content edges some margin (a placement `w=` under 1) to keep it. `--match-color` keeps the stitching on each color it tries. A second `--embroider` on the same source stitches over the first. Refused (exit 1) when the smart object cannot be recomputed, as for `--replace`.
+- `--displace "<layer>=<source layer>[@scale=<n>,blur=<px>]"`: repeatable. Makes a smart object follow the folds of another layer, for example the fabric under a logo. The source layer is drawn alone (its own masks, normal mode, full opacity), hidden or not, and its luminance becomes a displacement map: where it is brighter than its mean under the smart object, the content is read further right and down, where it is darker, further left and up. A flat source moves nothing. Outside the source the map is neutral. `scale` is in percent as in the displace filter (100 moves up to 128 px, default 10), `blur` is the deviation in px of a Gaussian blur of the map (default 2). The options are the text after the last `@` when it starts with `scale=` or `blur=`. The displacement comes after the smart filters of the file, and a later `--replace` of the same layer keeps it. The target is a smart object; the source is any layer (a name or `id:<n>`) and must cover the smart object somewhere (exit 1 if not).
 - `--hide <layer>`: repeatable. Hides any layer, group or not.
 - `--hide-covers`: hides the opaque instruction layers on top. See below.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
@@ -76,9 +78,9 @@ psd-compose -i mockup.psd -o out.png \
 
 Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). The report warns (`code: "cover"`, with the layer `id`) and never hides it unless you ask. `--hide-covers` hides every layer a `cover` warning names. It repeats until none is left: hiding one instruction layer can uncover another. A smart object or a fill layer is never hidden: it is what `--replace` targets, and its warning stays.
 
-`--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
+`--hide-covers` applies first, then all `--hide`, then the `--replace` in command-line order, then the `--embroider`, then the `--displace`. Layers that share one source change together. The report lists them, with every layer a bare name matched, in one `replacements[]` entry under `affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
-`--replace`, `--hide`, `--hide-covers`, `--match-color`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
+`--replace`, `--embroider`, `--displace`, `--hide`, `--hide-covers`, `--match-color`, `--fit`, `--width` and `--quality` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
 ### Verify: `psd-compose -i <psd> --verify [--json]`
 
@@ -173,6 +175,7 @@ A hidden covering layer stays in `layers` with `visible: false`, and its warning
 | Vector masks                                                                | Supported. Some path cases are approximated, with a warning         |
 | Solid color fills, curves, levels, vibrance, photo filter, hue/saturation, color balance | Supported. Vibrance, photo filter, hue/saturation and color balance are approximations of Photoshop's, not exact |
 | Pattern overlay                                                             | Supported. Scale and angle are approximated, with a warning         |
+| Bevel and emboss                                                            | Approximated, with a warning: not measured against Photoshop. Stroke emboss and bevels on groups, adjustment layers and fill layers without pixels (a fill recolored by `--replace`) are not drawn, with an `unsupported` warning. See [docs/fidelity.md](docs/fidelity.md#bevel-and-emboss) |
 | Smart objects: embedded PSD, PNG, JPEG, perspective transform               | Supported                                                           |
 | Smart objects: custom mesh warp (including quilt slices)                    | Supported. Quilt slices are approximated, with a warning            |
 | Smart filters: gaussian blur, perspective warp, displace                    | Supported. Filter masks and displace tiling are ignored, with a warning |
@@ -200,7 +203,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `blend-mode`   | Dissolve (approximate) and unknown modes                                      |
 | `fill`         | Gradient and pattern fills                                                    |
 | `adjustment`   | Vibrance, photo filter, hue/saturation and color balance (approximate) and adjustments other than curves and levels |
-| `effect`       | Layer effects other than pattern overlay, and pattern overlay limits          |
+| `effect`       | Layer effects other than pattern overlay and bevel, pattern overlay limits, every bevel and its ignored options (approximate), stroke emboss |
 | `mask`         | Pixel mask feather (approximate)                                              |
 | `vector-mask`  | Even-odd fill, open paths, density and feather of vector masks                |
 | `text`         | Text layers (stored)                                                          |

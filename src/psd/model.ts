@@ -126,11 +126,21 @@ export function createWarning(
   return { code, level, feature, ...(layer && { layerId: layer.id }), message };
 }
 
+/** Adds `warning` unless the same message is already there for the same layer: bands repeat it. */
+export function addWarningOnce(doc: PsdDocument, warning: Warning): void {
+  if (!doc.warnings.some((w) => w.layerId === warning.layerId && w.message === warning.message)) {
+    doc.warnings.push(warning);
+  }
+}
+
 export interface PsdDocument {
   width: number;
   height: number;
   colorMode: string;
   bitsPerChannel: number;
+  /** Degrees: the light of layer effects that use the global light. */
+  globalAngle: number;
+  globalAltitude: number;
   /** Top to bottom. */
   layers: Layer[];
   warnings: Warning[];

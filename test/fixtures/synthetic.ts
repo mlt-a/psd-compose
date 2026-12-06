@@ -155,6 +155,43 @@ export function solidLayer(
   };
 }
 
+/** A raster where `color(x, y)` gives the RGBA of each pixel. */
+export function rasterFrom(
+  width: number,
+  height: number,
+  color: (x: number, y: number) => Rgba,
+): Raster {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) data.set(color(x, y), (y * width + x) * 4);
+  }
+  return { width, height, data };
+}
+
+/** A luminance step: gray 100 left of column `at`, gray 200 from it on. */
+export function grayStep(at: number): (x: number) => Rgba {
+  return (x) => (x < at ? [100, 100, 100, 255] : [200, 200, 200, 255]);
+}
+
+/** An opaque layer over `rect` (the whole document by default), `grayStep(at)` in document columns. */
+export function stepLayer(
+  name: string,
+  at: number,
+  options: { hidden?: boolean; rect?: [number, number, number, number] } = {},
+): Layer {
+  const [left, top, right, bottom] = options.rect ?? [0, 0, SIZE, SIZE];
+  const step = grayStep(at);
+  return {
+    name,
+    left,
+    top,
+    right,
+    bottom,
+    hidden: options.hidden ?? false,
+    imageData: rasterFrom(right - left, bottom - top, (x) => step(left + x)),
+  };
+}
+
 /** An opaque pixel layer whose color varies with the position: its mean is no pixel's color. */
 export function texturedLayer(name: string, size = SIZE): Layer {
   const data = new Uint8ClampedArray(size * size * 4);

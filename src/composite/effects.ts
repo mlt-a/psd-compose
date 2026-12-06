@@ -3,7 +3,7 @@ import type { Layer, PsdDocument } from "../psd/model.ts";
 import { blendFunction } from "./blend.ts";
 
 /** Layer effects the compositor draws, by ag-psd key. */
-export const RENDERED_EFFECTS = new Set(["patternOverlay"]);
+export const RENDERED_EFFECTS = new Set(["patternOverlay", "bevel"]);
 
 /** Recolors `row[xa..xb)` (straight RGBA floats) of document row `y` where the layer has pixels. */
 export type RowEffect = (y: number, row: Float32Array, xa: number, xb: number) => void;

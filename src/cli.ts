@@ -2,7 +2,8 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
-import { parsePlacedSource } from "./placement.ts";
+import { parsePlacedSource, splitOptions } from "./placement.ts";
+import type { NumberBound } from "./placement.ts";
 import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { walkLayers } from "./psd/selector.ts";
@@ -19,6 +20,18 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --replace "<layer>=<source>"
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
+      --embroider "<layer>[@thread=<px>,angle=<deg>]"
+                           Turn a smart object's content into an embroidered logo: rows of
+                           stitches, a domed shape and a short shadow to the lower right.
+                           thread is the width of a thread in document px (default: 2), angle
+                           the direction of the threads in degrees (default: 45). Repeatable,
+                           applied after --replace and before --displace
+      --displace "<layer>=<source layer>[@scale=<n>,blur=<px>]"
+                           Displace a smart object by the luminance of another layer, drawn
+                           alone (hidden or not): bright pixels pull the content one way, dark
+                           ones the other, around the mean under the smart object. scale is in
+                           percent, 100 moves up to 128 px (default: 10); blur is a deviation
+                           in px (default: 2). Repeatable, applied after --embroider
       --match-color        Adjust each --replace with a #rrggbb color until the layer composes
                            to that color (its mean color under the layer's coverage), whatever
                            its blend mode: up to 6 renders per color
@@ -65,6 +78,8 @@ const OPTIONS = {
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
   "hide-covers": { type: "boolean" },
+  embroider: { type: "string", multiple: true },
+  displace: { type: "string", multiple: true },
   "match-color": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
@@ -77,6 +92,56 @@ const OPTIONS = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const;
+
+const DISPLACE_SYNTAX = `"<layer>=<source layer>[@scale=<n>,blur=<px>]"`;
+const EMBROIDER_SYNTAX = `"<layer>[@thread=<px>,angle=<deg>]"`;
+
+/** Splits `<layer>=<value>` at the first `=`: neither side may be empty. */
+function splitAssignment(spec: string, flag: string, syntax: string): [string, string] {
+  const at = spec.indexOf("=");
+  if (at < 1 || at === spec.length - 1) {
+    throw new UsageError(`${flag} takes ${syntax}, got "${spec}"`);
+  }
+  return [spec.slice(0, at), spec.slice(at + 1)];
+}
+
+/** `splitOptions` with its errors as usage errors. */
+function splitFlagOptions<K extends string>(
+  value: string,
+  flag: string,
+  syntax: string,
+  bounds: Record<K, NumberBound>,
+) {
+  try {
+    return splitOptions(value, flag, syntax, bounds);
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** Splits a `--displace` value. */
+function parseDisplace(spec: string): {
+  selector: string;
+  source: string;
+  scale?: number;
+  blur?: number;
+} {
+  const { head, options } = splitFlagOptions(spec, "--displace", DISPLACE_SYNTAX, {
+    scale: {},
+    blur: { min: 0 },
+  });
+  const [selector, source] = splitAssignment(head, "--displace", DISPLACE_SYNTAX);
+  return { selector, source, ...options };
+}
+
+/** Splits a `--embroider` value. */
+function parseEmbroider(spec: string): { selector: string; thread?: number; angle?: number } {
+  const { head, options } = splitFlagOptions(spec, "--embroider", EMBROIDER_SYNTAX, {
+    thread: { min: 0, strict: true },
+    angle: {},
+  });
+  return { selector: head, ...options };
+}
 
 function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
@@ -138,6 +203,8 @@ async function main(argv: string[]): Promise<number> {
   if (!render) {
     const needsOutput = [
       values.replace && "--replace",
+      values.embroider && "--embroider",
+      values.displace && "--displace",
       values.hide && "--hide",
       values["hide-covers"] && "--hide-covers",
       values["match-color"] && "--match-color",
@@ -194,12 +261,9 @@ async function main(argv: string[]): Promise<number> {
     throw new UsageError("--fit must be contain, cover or stretch");
   }
   const replacements = (values.replace ?? []).map((spec) => {
-    const at = spec.indexOf("=");
-    if (at < 1 || at === spec.length - 1) {
-      throw new UsageError(`--replace takes "<layer>=<source>", got "${spec}"`);
-    }
+    const [selector, value] = splitAssignment(spec, "--replace", `"<layer>=<source>"`);
     try {
-      return [spec.slice(0, at), parsePlacedSource(spec.slice(at + 1))] as const;
+      return [selector, parsePlacedSource(value)] as const;
     } catch (error) {
       throw new UsageError(error instanceof Error ? error.message : String(error));
     }
@@ -209,6 +273,8 @@ async function main(argv: string[]): Promise<number> {
       "--fit cannot be combined with a placement (@x,y,w=...): the placed logo keeps its own ratio",
     );
   }
+  const embroideries = (values.embroider ?? []).map(parseEmbroider);
+  const displacements = (values.displace ?? []).map(parseDisplace);
   const colors = replacements
     .map(([selector, { source }]) => [selector, source] as const)
     .filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
@@ -226,6 +292,9 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replace(selector, source, { fit, placement });
   }
+  for (const { selector, ...options } of embroideries) doc.embroider(selector, options);
+  for (const { selector, source, ...options } of displacements)
+    doc.displace(selector, source, options);
   const matches: string[] = [];
   if (values["match-color"]) {
     for (const [selector, target] of colors) {

@@ -9,8 +9,8 @@ type Channel = (b: number, s: number) => number;
 
 const clamp = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
-const multiply: Channel = (b, s) => b * s;
-const screen: Channel = (b, s) => b + s - b * s;
+export const multiply: Channel = (b, s) => b * s;
+export const screen: Channel = (b, s) => b + s - b * s;
 const hardLight: Channel = (b, s) => (s <= 0.5 ? multiply(b, 2 * s) : screen(b, 2 * s - 1));
 const colorDodge: Channel = (b, s) => (b === 0 ? 0 : s >= 1 ? 1 : Math.min(1, b / (1 - s)));
 const colorBurn: Channel = (b, s) => (b >= 1 ? 1 : s <= 0 ? 0 : 1 - Math.min(1, (1 - b) / s));

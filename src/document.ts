@@ -1,12 +1,24 @@
 import { stat } from "node:fs/promises";
-import { composedAverage, coverageRows, movedPixels, renderDocument } from "./composite/compose.ts";
+import {
+  composedAverage,
+  coverageRows,
+  movedPixels,
+  renderDocument,
+  renderLayer,
+} from "./composite/compose.ts";
 import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit, LoadedSource } from "./image-io.ts";
 import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
-import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
+import type { Layer, PsdDocument, Quad, Warning } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
-import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
+import {
+  addedDisplace,
+  forgetLayerImage,
+  linkAddedDisplace,
+  linkDecodedImage,
+} from "./psd/pixels.ts";
+import type { Displacement } from "./psd/pixels.ts";
 import { solveColor } from "./match-color.ts";
 import type { Rgb } from "./match-color.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -20,7 +32,10 @@ import {
 import { buildReport } from "./report.ts";
 import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
-import { invalidateContent } from "./smart-object/content.ts";
+import { luminanceMap, meanLuminance } from "./raster/luminance.ts";
+import { MIN_THREAD_PX, embroider } from "./raster/embroidery.ts";
+import { contentRaster, invalidateContent } from "./smart-object/content.ts";
+import { meanSide, sides } from "./smart-object/homography.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
 
 /** Texels per document pixel of an SVG placed larger than its content. */
@@ -36,12 +51,11 @@ const MAX_SVG_SIDE = 4096;
 function svgScale(placed: Layer[], contentWidth: number, contentHeight: number): number {
   const width = Math.round(contentWidth);
   const height = Math.round(contentHeight);
-  const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
   let ratio = 0;
   for (const l of placed) {
-    const [a, b, c, d] = l.smartObject!.quad;
-    const across = Math.max(length(a, b), length(d, c)) / width;
-    const down = Math.max(length(a, d), length(b, c)) / height;
+    const [top, right, bottom, left] = sides(l.smartObject!.quad);
+    const across = Math.max(top, bottom) / width;
+    const down = Math.max(left, right) / height;
     ratio = Math.max(ratio, across, down);
   }
   if (ratio <= 1) return 1;
@@ -49,9 +63,31 @@ function svgScale(placed: Layer[], contentWidth: number, contentHeight: number):
   return Math.max(1, Math.min(Math.ceil(SVG_OVERSAMPLE * ratio), cap));
 }
 
+const THREAD_WARNING = "embroidery thread";
+
+/** A thread of `thread` document pixels, in pixels of the content shown through `quad`: 0 for a quad with no size. */
+function threadInContentPixels(content: Raster, quad: Quad, thread: number): number {
+  const side = meanSide(quad);
+  return side > 0 ? ((content.width + content.height) / 2) * (thread / side) : 0;
+}
+
 export interface ReplaceOptions {
   fit?: Fit;
   placement?: Placement;
+}
+
+export interface DisplaceOptions {
+  /** Displacement in percent of 128 px, as in the displace filter (default 10). */
+  scale?: number;
+  /** Deviation, in pixels, of the blur applied to the map (default 2). */
+  blur?: number;
+}
+
+export interface EmbroiderOptions {
+  /** Width of a thread in document pixels (default 2). */
+  thread?: number;
+  /** Direction of the threads in degrees, clockwise from the x axis (default 45). */
+  angle?: number;
 }
 
 export interface OpenOptions {
@@ -66,6 +102,8 @@ export class Document {
   readonly psd: PsdDocument;
   readonly #storedPixels: boolean;
   readonly #replacements: Replacement[] = [];
+  /** The embroidery of each source, as a selector of its first layer: a replacement drops it. */
+  readonly #stitching = new Map<string, { selector: string; options: EmbroiderOptions }>();
   #raster: Raster | undefined;
 
   private constructor(psd: PsdDocument, storedPixels: boolean) {
@@ -120,19 +158,15 @@ export class Document {
     source: string | Uint8Array,
     { fit = "contain", placement }: ReplaceOptions,
   ): Promise<Replacement> {
-    // The stored pixels are the old content: a replacement would change nothing on screen.
-    if (this.#storedPixels) {
-      throw new Error("Cannot replace the content of a smart object when drawing stored pixels");
-    }
     // Layers that share a source have the same content.
     const contents = new Map(targets.map((l) => [l.smartObject!.sourceId, l.smartObject!]));
     const affected = smartObjects(this.psd).filter((l) => contents.has(l.smartObject!.sourceId));
-    // A layer drawn from its stored pixels would keep the old content: refuse, do not skip it.
+    this.#assertRenderable(affected, "replace the content of");
     for (const l of affected) {
       const { contentWidth, contentHeight } = l.smartObject!;
-      const unsized = Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1;
-      const why = unrenderable(l) ?? (unsized ? "its size is unknown" : undefined);
-      if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
+      if (Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1) {
+        throw new Error(`Cannot replace the content of "${l.selector}": its size is unknown`);
+      }
     }
     // A placement is a wrapper SVG per content size: read the logo once.
     const logo = placement && (await loadLogo(source));
@@ -155,11 +189,8 @@ export class Document {
         return [sourceId, await bySize.get(size)!] as const;
       }),
     );
-    for (const [sourceId, raster] of drawn) {
-      linkDecodedImage(this.psd, sourceId, raster);
-      invalidateContent(this.psd, sourceId);
-    }
-    for (const l of affected) invalidateRender(l);
+    this.#applyContent(affected, new Map(drawn));
+    for (const sourceId of contents.keys()) this.#stitching.delete(sourceId);
     // What was said about the old content no longer applies.
     const ids = new Set(affected.map((l) => l.id));
     this.psd.warnings = this.psd.warnings.filter(
@@ -175,13 +206,123 @@ export class Document {
     for (const { level, feature, detail } of warnings.values()) {
       this.psd.warnings.push(createWarning("source", level, feature, targets[0]!, detail));
     }
-    this.#raster = undefined;
     const replacement = {
       selector,
       affectedLayers: affected.map((l) => ({ id: l.id, selector: l.selector ?? `id:${l.id}` })),
     };
     this.#replacements.push(replacement);
     return replacement;
+  }
+
+  /**
+   * Refuses smart objects drawn from their stored pixels, by the document or because they cannot
+   * be recomputed: `action` would not show on them. Refuse, do not skip them.
+   */
+  #assertRenderable(layers: Layer[], action: string): void {
+    if (this.#storedPixels) {
+      throw new Error(`Cannot ${action} a smart object when drawing stored pixels`);
+    }
+    for (const l of layers) {
+      const why = unrenderable(l);
+      if (why) throw new Error(`Cannot ${action} "${l.selector}": ${why}`);
+    }
+  }
+
+  /**
+   * Turns the content of the smart objects a selector designates (see `resolveSelector`) into an
+   * embroidered logo (see `embroider`). The thread is measured in document pixels: it is scaled
+   * to the content by the placement of the first smart object of each source, so layers that
+   * share a source share the stitching. The content is the one in the file, or the last
+   * replacement; the placement (perspective, mesh) and the displacements apply to the result.
+   */
+  embroider(selector: string, { thread = 2, angle = 45 }: EmbroiderOptions = {}): void {
+    if (!Number.isFinite(thread) || thread <= 0 || !Number.isFinite(angle)) {
+      throw new Error("Cannot embroider: thread must be a number above 0 and angle a number");
+    }
+    const first = new Map<string, Layer>();
+    for (const l of resolveSelector(this.psd, selector)) {
+      if (!first.has(l.smartObject!.sourceId)) first.set(l.smartObject!.sourceId, l);
+    }
+    const affected = smartObjects(this.psd).filter((l) => first.has(l.smartObject!.sourceId));
+    this.#assertRenderable(affected, "embroider");
+    // Embroider every source before linking any: a failure must not leave the document half done.
+    const stitched = new Map<string, Raster>();
+    const thin: Warning[] = [];
+    for (const [sourceId, layer] of first) {
+      const content = contentRaster(this.psd, layer.smartObject!, renderDocument);
+      const pixels = threadInContentPixels(content, layer.smartObject!.quad, thread);
+      if (!(pixels > 0))
+        throw new Error(`Cannot embroider "${selector}": its placement has no size`);
+      if (pixels < MIN_THREAD_PX) {
+        // Under two texels a thread has no profile left: the stitches turn to moiré or a flat tint.
+        const detail = `${pixels.toFixed(2)} content px per thread: replace with a larger image or raise thread=`;
+        thin.push(createWarning("source", "approximate", THREAD_WARNING, layer, detail));
+      }
+      stitched.set(sourceId, embroider(content, { thread: pixels, angle }));
+    }
+    this.#applyContent(affected, stitched);
+    for (const [sourceId, layer] of first) {
+      this.#stitching.set(sourceId, { selector: `id:${layer.id}`, options: { thread, angle } });
+    }
+    // A second embroidery replaces the warning of the first.
+    const ids = new Set(affected.map((l) => l.id));
+    this.psd.warnings = this.psd.warnings.filter(
+      (w) => !(w.feature === THREAD_WARNING && w.layerId !== undefined && ids.has(w.layerId)),
+    );
+    this.psd.warnings.push(...thin);
+  }
+
+  /** Links a new content to each source, and drops what was drawn from the old one. */
+  #applyContent(affected: Layer[], rasters: Map<string, Raster>): void {
+    for (const [sourceId, raster] of rasters) {
+      linkDecodedImage(this.psd, sourceId, raster);
+      invalidateContent(this.psd, sourceId);
+    }
+    for (const l of affected) invalidateRender(l);
+    this.#raster = undefined;
+  }
+
+  /**
+   * Displaces the smart objects a selector designates (see `resolveSelector`) by the luminance of
+   * another layer, drawn alone with its masks and whether it is visible or not. That luminance,
+   * relative to its mean under the smart objects, makes a displacement map (see `luminanceMap`)
+   * that is applied after the filters of the file. A flat source moves nothing. A second call
+   * replaces the first; a replacement of the content keeps it.
+   */
+  displace(selector: string, source: string, { scale = 10, blur = 2 }: DisplaceOptions = {}): void {
+    if (!Number.isFinite(scale) || !Number.isFinite(blur) || blur < 0) {
+      throw new Error("Cannot displace: scale must be a number and blur a number of 0 or more");
+    }
+    const targets = resolveSelector(this.psd, selector);
+    this.#assertRenderable(targets, "displace");
+    const sourceLayer = resolveLayer(this.psd, source);
+    // The mean is measured under the smart objects as the file draws them, not under an earlier
+    // call's displacement. A call that fails leaves that displacement in place.
+    const previous = targets.map(addedDisplace);
+    const set = (displaces: (Displacement | undefined)[]) => {
+      for (const [i, l] of targets.entries()) {
+        linkAddedDisplace(l, displaces[i]);
+        invalidateRender(l);
+      }
+    };
+    set([]);
+    const light = renderLayer(this.psd, sourceLayer);
+    // Where the smart objects show before the displacement, which the map is measured under. One
+    // render at a time: each is the size of the canvas.
+    const psd = this.psd;
+    const coverages = (function* () {
+      for (const l of targets) yield renderLayer(psd, l);
+    })();
+    const mean = meanLuminance(light, coverages);
+    if (mean === undefined) {
+      set(previous);
+      throw new Error(
+        `Cannot displace "${selector}" by "${source}": the layer does not cover the smart object`,
+      );
+    }
+    const map = luminanceMap(light, { blur, mean });
+    set(targets.map(() => ({ map, horizontalScale: scale, verticalScale: scale })));
+    this.#raster = undefined;
   }
 
   /**
@@ -244,6 +385,12 @@ export class Document {
       );
     }
     const layers = resolveReplaceTarget(this.psd, selector);
+    // A replacement starts the content again: stitch it anew, or the color would be measured bare.
+    const stitching = new Map<string, { selector: string; options: EmbroiderOptions }>();
+    for (const l of layers) {
+      const entry = l.smartObject && this.#stitching.get(l.smartObject.sourceId);
+      if (entry) stitching.set(l.smartObject!.sourceId, entry);
+    }
     const known = this.#replacements.length;
     const options = { storedPixels: this.#storedPixels };
     let rows: [number, number] | undefined;
@@ -251,6 +398,7 @@ export class Document {
     const use = async (source: Rgb) => {
       current = toHex(source);
       await this.replace(selector, current);
+      for (const stitch of stitching.values()) this.embroider(stitch.selector, stitch.options);
     };
     // The pixels the layers' color reaches, found once from the first source and a probe far
     // from it: what an opaque layer above hides never moves and is not measured.

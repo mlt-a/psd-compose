@@ -12,6 +12,7 @@ import {
   pixel,
   pixelLayer,
   smartObjectLayer,
+  stepLayer,
   writeFixture,
 } from "./fixtures/synthetic.ts";
 
@@ -109,6 +110,80 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
   const after = JSON.parse(stdout);
   assert.ok(!after.warnings.some((w: { code: string }) => w.code === "cover"));
   assert.deepEqual([after.layers[0].name, after.layers[0].visible], ["Delete this layer", false]);
+});
+
+test("--displace and --embroider need -o, and reject a malformed value and invalid options", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  for (const [flag, valid] of [
+    ["--displace", "Logo=Background"],
+    ["--embroider", "Logo"],
+  ]) {
+    const missing = run("-i", psd, flag!, valid!);
+    assert.equal(missing.status, 2, flag);
+    assert.match(missing.stderr, new RegExp(`${flag} needs -o <file>`));
+  }
+  for (const [flag, value] of [
+    ["--displace", "Logo"],
+    ["--displace", "Logo="],
+    ["--displace", "Logo=Background@scale=fast"],
+    ["--displace", "Logo=Background@blur=-1"],
+    ["--displace", "Logo=Background@scale=5,scale=6"],
+    ["--displace", "Logo=Background@blur=1,extra=2"],
+    ["--embroider", "@thread=2"],
+    ["--embroider", "Logo@thread=thick"],
+    ["--embroider", "Logo@thread=0"],
+    ["--embroider", "Logo@thread=2,thread=3"],
+    ["--embroider", "Logo@angle=45,extra=1"],
+  ]) {
+    const { status, stderr } = run("-i", psd, "-o", out, flag!, value!);
+    assert.equal(status, 2, `${flag} ${value}`);
+    assert.match(stderr, new RegExp(flag!), `${flag} ${value}`);
+  }
+});
+
+test("--displace reads the options after the last @, and keeps an @ in a layer name", async () => {
+  // Gray 100 for x < 8 and 200 beyond: the mean under the logo (x 0..16) is 150, a step of 50
+  // each way, so a scale of 10 reads the content 5 px away: left of the step to the left, right
+  // of it to the right.
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    stepLayer("Map@2x", 8),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const result = run(
+    ...[
+      "-i",
+      psd,
+      "-o",
+      out,
+      "--replace",
+      "Logo=#ff0000",
+      "--displace",
+      "Logo=Map@2x@scale=10,blur=0",
+    ],
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const raster = await sharp(out).raw().toBuffer();
+  const red = (x: number) => raster[(8 * 64 + x) * 4] === 255 && raster[(8 * 64 + x) * 4 + 1] === 0;
+  assert.deepEqual([3, 6, 9, 12].map(red), [false, true, true, false]);
+});
+
+test("--embroider reads the options after the last @, and changes the logo drawn", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo@2x", { sourceId: guid(1) }),
+  ]);
+  const render = async (...embroider: string[]) => {
+    const out = await outPath();
+    const result = run("-i", psd, "-o", out, "--replace", "Logo@2x=#ff0000", ...embroider);
+    assert.equal(result.status, 0, result.stderr);
+    return sharp(out).raw().toBuffer();
+  };
+  const flat = await render();
+  const stitched = await render("--embroider", "Logo@2x@thread=1,angle=0");
+  assert.notDeepEqual(stitched, flat);
 });
 
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {

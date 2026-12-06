@@ -77,3 +77,20 @@ Reading the figures:
 - Rule: the feather is a gaussian blur approximated by three box blurs, with sigma = radius / 2.
 - Measure: not measured. No oracle was set up for it, so the ratio is an estimate. The reader warns `approximate: mask feather` whenever one is read.
 - Residual: unknown.
+
+## Layer effects
+
+### Bevel and emboss (`src/composite/bevel.ts`, `src/raster/relief.ts`)
+
+- Rule: the layer's alpha is cut at 0.5 and an exact Euclidean distance to its edge is taken on both sides. A height rises from that distance, `t = clamp((distance - 0.5) / size)` (the edge lies half a pixel from the first pixel on either side):
+  - inner bevel: `t` inside, 0 outside;
+  - outer bevel: 1 inside, `1 - t` outside;
+  - emboss: half of `size` on each side of the edge, 0.5 at the edge;
+  - pillow emboss: the inner bevel inside, and outside a rise from the edge over `size`;
+  - direction down: the slopes are reversed.
+- Technique: smooth shapes `t` as `sin(t * pi / 2)` then blurs the heights with sigma `size / 4`. Chisel hard keeps `t` linear. Chisel soft is drawn as chisel hard.
+- Shading: the normal is `(-dh/dx * k, -dh/dy * k, 1)` normalized, with `k = size * depth / 100`. The light is `(cos a cos t, -cos a sin t, sin a)`, y down, `t` the angle and `a` the altitude, the document's global light when the effect uses it. With `s` the normal times the light and `flat = sin a`, the highlight is `(s - flat) / (1 - flat)` and the shadow `(flat - s) / flat`, both clamped to 0..1, so flat ground gets neither. Soften blurs both with sigma = soften.
+- Drawing: highlight then shadow, each in its color, blend mode and opacity, over the layer, under its mask and opacity but not its fill opacity. An inner bevel is multiplied by the layer's alpha, an outer one by its complement. A clipping base draws its bevel over its clipped layers when they blend as a group.
+- Why: Photoshop does not document its bevel. This is a common height-and-light model of one, written from that description.
+- Measure: not measured. No PSD with a bevel was compared with Photoshop's pixels. Every bevel gets an `approximate: bevel and emboss` warning, and a second one names what is ignored: chisel soft, a gloss contour that is not linear, the shape contour, the texture.
+- Residual: unknown. Stroke emboss is not drawn (the stroke is not), with an `unsupported` warning, and neither is the bevel of a group, of an adjustment layer, or of a fill layer without pixels (a fill recolored by a replacement): the relief is built from the layer's own pixels.

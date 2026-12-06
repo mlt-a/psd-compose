@@ -1,12 +1,13 @@
 import type { BlendMode, PixelData } from "ag-psd";
-import { layerImage, previewImage } from "../psd/pixels.ts";
-import { createWarning, isHexColor } from "../psd/model.ts";
+import { bevelData, layerImage, previewImage } from "../psd/pixels.ts";
+import { addWarningOnce, createWarning, isHexColor } from "../psd/model.ts";
 import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
 import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
 import type { Band, Raster } from "../raster/buffer.ts";
 import { blendFunction, blendRow } from "./blend.ts";
 import { adjustmentOf } from "./adjust.ts";
+import { bevelPasses } from "./bevel.ts";
 import type { RowAdjustment } from "./adjust.ts";
 import { patternOverlayOf } from "./effects.ts";
 import type { RowEffect } from "./effects.ts";
@@ -46,6 +47,10 @@ interface Context {
   free: Float32Array[];
 }
 
+function makeContext(doc: PsdDocument, storedPixels = false): Context {
+  return { doc, storedPixels, width: doc.width, masks: new Map(), free: [] };
+}
+
 /** Composes the document strip by strip, so memory does not grow with the image height. */
 export function composeBands(
   doc: PsdDocument,
@@ -55,18 +60,29 @@ export function composeBands(
   if (doc.bitsPerChannel !== 8) {
     throw new Error(`Cannot render a ${doc.bitsPerChannel}-bit document: only 8-bit is supported`);
   }
-  const ctx: Context = {
+  drawBands(
     doc,
-    storedPixels: !!options.storedPixels,
-    width: doc.width,
-    masks: new Map(),
-    free: [],
-  };
+    (ctx, canvas) => {
+      if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
+      else composeLayers(ctx, doc.layers, canvas);
+    },
+    onBand,
+    options,
+  );
+}
+
+/** Draws each strip of the canvas with `draw`, then hands it to `onBand`. */
+function drawBands(
+  doc: PsdDocument,
+  draw: (ctx: Context, canvas: Band) => void,
+  onBand: (band: Band) => void,
+  options: ComposeOptions,
+): void {
+  const ctx = makeContext(doc, options.storedPixels);
   for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
     if (skipBand(options, y0, doc.height)) continue;
     const canvas = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
-    if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
-    else composeLayers(ctx, doc.layers, canvas);
+    draw(ctx, canvas);
     onBand(canvas);
     release(ctx, canvas);
   }
@@ -83,6 +99,26 @@ export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): 
     data: new Uint8ClampedArray(doc.width * doc.height * 4),
   };
   composeBands(doc, (band) => storeBand(band, raster), options);
+  return raster;
+}
+
+/**
+ * One layer drawn alone on a transparent canvas: with its own masks and fill opacity, in normal
+ * mode at full opacity, whether it is visible or not, without its effects. A group is composed
+ * from its children.
+ */
+export function renderLayer(doc: PsdDocument, layer: Layer): Raster {
+  const raster: Raster = {
+    width: doc.width,
+    height: doc.height,
+    data: new Uint8ClampedArray(doc.width * doc.height * 4),
+  };
+  drawBands(
+    doc,
+    (ctx, canvas) => drawLayer(ctx, layer, canvas, { mode: "normal", opacity: 1, isolate: true }),
+    (band) => storeBand(band, raster),
+    {},
+  );
   return raster;
 }
 
@@ -112,13 +148,7 @@ export function layerCoverage(
     if (!base?.visible) return;
     bases.push(base);
   }
-  const ctx: Context = {
-    doc,
-    storedPixels: !!options.storedPixels,
-    width: doc.width,
-    masks: new Map(),
-    free: [],
-  };
+  const ctx = makeContext(doc, options.storedPixels);
   const source = layerSource(ctx, layer);
   if (!source) return;
   const masks = chain.flatMap((link) => maskOf(ctx, link.layer));
@@ -308,25 +338,33 @@ function composeLayers(ctx: Context, layers: Layer[], canvas: Band): void {
 
 function drawStack(ctx: Context, base: Layer, clipped: Layer[], canvas: Band): void {
   if (clipped.length === 0) {
-    drawLayer(ctx, base, canvas, {});
+    drawShown(ctx, base, canvas, {});
     return;
   }
-  // The base alone, with its mask and fill opacity but not its opacity or blend mode.
+  // The base alone, with its mask and fill opacity but not its opacity, blend mode or effects.
   const shape = acquire(ctx, canvas.y0, canvas.rows);
   drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
   if (base.blendClippedElements) {
     // The clipped layers blend onto the base, then the result blends onto the canvas with the
-    // base's own mode and opacity. The base alpha is applied once, as the stack's shape.
-    for (const layer of clipped) drawLayer(ctx, layer, shape, { atop: true });
+    // base's own mode and opacity. The base alpha is applied once, as the stack's shape. The
+    // base's effects then land over the whole stack.
+    for (const layer of clipped) drawShown(ctx, layer, shape, { atop: true });
     blendSource(ctx, canvas, bandSource(shape), [], {
       mode: base.blendMode,
       opacity: base.opacity,
     });
+    drawEffects(ctx, base, canvas, {});
   } else {
-    drawLayer(ctx, base, canvas, {});
-    for (const layer of clipped) drawLayer(ctx, layer, canvas, { clip: shape });
+    drawShown(ctx, base, canvas, {});
+    for (const layer of clipped) drawShown(ctx, layer, canvas, { clip: shape });
   }
   release(ctx, shape);
+}
+
+/** A layer as the document shows it: the layer, then its effects over it. */
+function drawShown(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
+  drawLayer(ctx, layer, dst, options);
+  drawEffects(ctx, layer, dst, options);
 }
 
 function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
@@ -360,6 +398,29 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
 }
 
 /**
+ * The bevel of a layer, over the layer as `drawLayer` drew it with `options`: each plane with its
+ * own blend mode, under the layer's mask and opacity but not its fill opacity. Groups and
+ * adjustments have none.
+ */
+function drawEffects(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
+  if (!bevelData(layer) || layer.children || adjustmentOf(layer)) return;
+  const pixels = layerPixels(ctx, layer);
+  if (!pixels) {
+    // The relief is drawn from the layer's own pixels: a color fill or a recolored shape has none.
+    if (layer.kind === "fill") {
+      const feature = "bevel and emboss without pixels";
+      addWarningOnce(ctx.doc, createWarning("effect", "unsupported", feature, layer));
+    }
+    return;
+  }
+  const mask = maskOf(ctx, layer);
+  const opacity = options.opacity ?? layer.opacity;
+  for (const pass of bevelPasses(ctx.doc, layer, pixels.image, pixels.bounds)) {
+    blendSource(ctx, dst, pass.source, mask, { ...options, opacity, mode: pass.mode });
+  }
+}
+
+/**
  * The recomputed pixels of a smart object, or `undefined` to draw its stored pixels. The reader
  * already warned about an unrenderable layer; a content that fails here is warned about now.
  */
@@ -367,26 +428,26 @@ function smartObjectPixels(ctx: Context, layer: Layer) {
   if (ctx.storedPixels || unrenderable(layer)) return undefined;
   const render = renderSmartObject(ctx.doc, layer, renderDocument);
   if ("pixels" in render) return render.pixels;
-  const warning = createWarning(
-    "smart-object",
-    "stored",
-    "smart object content",
-    layer,
-    render.reason,
+  addWarningOnce(
+    ctx.doc,
+    createWarning("smart-object", "stored", "smart object content", layer, render.reason),
   );
-  if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === warning.message)) {
-    ctx.doc.warnings.push(warning);
-  }
   return undefined;
 }
 
-function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
+/** The pixels a layer is drawn from: a smart object's recomputed render, or the stored ones. */
+function layerPixels(ctx: Context, layer: Layer) {
   const rendered = layer.smartObject && smartObjectPixels(ctx, layer);
   const image = rendered ? rendered.image : layerImage(layer);
   const bounds = rendered ? rendered.bounds : layer.bounds;
-  if (image && bounds) {
+  return image && bounds ? { image, bounds } : undefined;
+}
+
+function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
+  const pixels = layerPixels(ctx, layer);
+  if (pixels) {
     const effect = patternOverlayOf(ctx.doc, layer);
-    return imageSource(ctx, bounds, image, layer.fillOpacity, effect);
+    return imageSource(ctx, pixels.bounds, pixels.image, layer.fillOpacity, effect);
   }
   const color = layer.kind === "fill" ? layer.fill?.color : undefined;
   // The reader writes "unknown" for a color that is not RGB.

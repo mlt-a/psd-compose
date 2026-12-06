@@ -6,14 +6,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
+import { embroider } from "../src/raster/embroidery.ts";
 import { parsePlacedSource } from "../src/placement.ts";
-import { SelectorError } from "../src/psd/selector.ts";
+import { SelectorError, resolveSelector } from "../src/psd/selector.ts";
 import { decodedImage } from "../src/psd/pixels.ts";
 import {
   fillLayer,
   guid,
+  linkedFile,
   pixel,
+  rasterFrom,
   solidLayer,
+  stepLayer,
   texturedLayer,
   writeFixture,
 } from "./fixtures/synthetic.ts";
@@ -651,4 +655,197 @@ test("a placement suffix is read after the last @ only when it is complete", () 
   ]) {
     assert.throws(() => parsePlacedSource(bad), /Expected "<source>@<x>,<y>,w=<width>/, bad);
   }
+});
+
+const RED = [255, 0, 0, 255];
+
+test("displace moves a smart object by the luminance of a layer, around its mean under it", async () => {
+  // Under the logo (x 4..44) the mean is 130: gray 200 is +70 and gray 100 is -30. A scale of
+  // 10 reads the content 7 px to the right on the right half and 3 px to the left on the left half.
+  const doc = await openOver([stepLayer("Map", 32), placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 36, 24), RED);
+  assert.notDeepEqual(pixel(raster, 37, 24), RED);
+  assert.notDeepEqual(pixel(raster, 6, 24), RED);
+  assert.deepEqual(pixel(raster, 7, 24), RED);
+});
+
+test("displace reads a hidden layer, which stays hidden", async () => {
+  const doc = await openOver([
+    stepLayer("Map", 32, { hidden: true }),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+  const raster = doc.render();
+  assert.deepEqual(pixel(raster, 36, 24), RED);
+  assert.notDeepEqual(pixel(raster, 37, 24), RED);
+  assert.deepEqual(pixel(raster, 50, 24), WHITE);
+});
+
+test("displace reads the layer without its effects", async () => {
+  const render = async (effects: Layer["effects"]) => {
+    const map = { ...stepLayer("Map", 32, { hidden: true }), effects };
+    const doc = await openOver([map, placed("Logo", guid(1), [4, 4, 44, 44])]);
+    await doc.replaceSmartObject("Logo", "#ff0000");
+    doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+    return doc.render().data;
+  };
+  const bevel = await render({
+    bevel: { enabled: true, style: "inner bevel", size: { units: "Pixels", value: 8 } },
+  });
+  assert.deepEqual(bevel, await render(undefined));
+});
+
+test("a uniform layer displaces nothing, and a replacement keeps the displacement", async () => {
+  const flat = await openOver([
+    solidLayer("Map", [90, 140, 200, 255]),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  await flat.replaceSmartObject("Logo", "#ff0000");
+  const before = flat.render().data.slice();
+  flat.displace("Logo", "Map");
+  assert.deepEqual(flat.render().data, before);
+
+  const doc = await openOver([stepLayer("Map", 32), placed("Logo", guid(1), [4, 4, 44, 44])]);
+  doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  assert.notDeepEqual(pixel(doc.render(), 37, 24), RED);
+  assert.deepEqual(pixel(doc.render(), 36, 24), RED);
+});
+
+test("a second displace on the same layer is measured as a first one", async () => {
+  const render = async (first?: string) => {
+    const doc = await openOver([
+      stepLayer("A", 32, { hidden: true }),
+      stepLayer("B", 20, { hidden: true }),
+      placed("Logo", guid(1), [4, 4, 44, 44]),
+    ]);
+    await doc.replaceSmartObject("Logo", "#ff0000");
+    if (first) doc.displace("Logo", first, { scale: 100, blur: 0 });
+    doc.displace("Logo", "B", { scale: 100, blur: 0 });
+    return doc.render().data;
+  };
+  assert.deepEqual(await render("A"), await render());
+});
+
+test("a displace that fails keeps the one before it", async () => {
+  const doc = await openOver([
+    stepLayer("Map", 32, { hidden: true }),
+    stepLayer("Far", 32, { hidden: true, rect: [50, 50, 60, 60] }),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+  const before = doc.render().data.slice();
+  assert.throws(() => doc.displace("Logo", "Far"), /does not cover the smart object/);
+  assert.deepEqual(doc.render().data, before);
+});
+
+test("displace refuses a target that is not a smart object and a layer that does not cover it", async () => {
+  const doc = await openOver([
+    stepLayer("Map", 32, { rect: [50, 50, 60, 60] }),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  assert.throws(() => doc.displace("Map", "Background"), /No smart object matches "Map"/);
+  assert.throws(() => doc.displace("Logo", "Nope"), /No layer matches "Nope"/);
+  assert.throws(() => doc.displace("Logo", "Map"), /does not cover the smart object/);
+});
+
+test("displace is refused when stored pixels are drawn", async () => {
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  const doc = await Document.open(path, { storedPixels: true });
+  assert.throws(() => doc.displace("Logo", "Background"), /stored pixels/);
+});
+
+/** A document whose smart object `Logo` (content 40x40) is placed in `rect` and filled with red. */
+async function redLogo(rect: [number, number, number, number]): Promise<Document> {
+  const doc = await openOver([placed("Logo", guid(1), rect)]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  return doc;
+}
+
+test("embroider scales the thread from document pixels to content pixels by the size of the placement", async () => {
+  // The content is 40x40 and shown in 20x20: a thread of 2 document pixels is 4 content pixels.
+  const doc = await redLogo([4, 4, 24, 24]);
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  const red = rasterFrom(40, 40, () => [255, 0, 0, 255]);
+  assert.deepEqual(decodedImage(doc.psd, guid(1)), embroider(red, { thread: 4, angle: 30 }));
+});
+
+test("embroider warns when a thread is under two content pixels", async () => {
+  const doc = await redLogo([4, 4, 24, 24]);
+  const thin = () => doc.psd.warnings.filter((w) => w.message.includes("embroidery thread"));
+  doc.embroider("Logo", { thread: 2 });
+  assert.equal(thin().length, 0);
+  doc.embroider("Logo", { thread: 0.5 });
+  doc.embroider("Logo", { thread: 0.5 });
+  assert.equal(thin().length, 1);
+  assert.match(thin()[0]!.message, /approximate: embroidery thread/);
+  doc.embroider("Logo", { thread: 2 });
+  assert.equal(thin().length, 0);
+});
+
+test("embroider keeps the shape the placement draws, and a later replacement starts again", async () => {
+  const doc = await redLogo([4, 4, 44, 44]);
+  const flat = doc.render().data.slice();
+  doc.embroider("Logo");
+  assert.notDeepEqual(doc.render().data, flat);
+  assert.deepEqual(pixel(doc.render(), 60, 60), WHITE);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  assert.deepEqual(doc.render().data, flat);
+});
+
+test("embroider reads the content of an embedded PSD", async () => {
+  const inner = await writeFixture([solidLayer("Inner", [200, 100, 50, 255])]);
+  const path = await writeFixture(
+    [placed("Outer", guid(2), [4, 4, 44, 44])],
+    [{ ...linkedFile(guid(2), "inner.psd"), type: "psd", data: await readFile(inner) }],
+  );
+  const doc = await Document.open(path);
+  doc.embroider("Outer", { thread: 1 });
+  const stitched = decodedImage(doc.psd, guid(2))!;
+  assert.deepEqual([stitched.width, stitched.height], [64, 64]);
+  assert.equal(pixel(stitched, 32, 32)[3], 255);
+});
+
+test("embroider refuses a layer that is not a smart object, a bad option and stored pixels", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  assert.throws(() => doc.embroider("Background"), /No smart object matches "Background"/);
+  assert.throws(() => doc.embroider("Logo", { thread: 0 }), /thread must be a number above 0/);
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  const stored = await Document.open(path, { storedPixels: true });
+  assert.throws(() => stored.embroider("Logo"), /stored pixels/);
+});
+
+test("embroider scales the thread by the first layer of a source, not the last", async () => {
+  const doc = await openOver([
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+    placed("Logo", guid(1), [48, 4, 58, 14]),
+  ]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  const [first] = resolveSelector(doc.psd, "Logo");
+  const side = first!.smartObject!.quad[1][0] - first!.smartObject!.quad[0][0];
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  const red = rasterFrom(40, 40, () => [255, 0, 0, 255]);
+  const expected = embroider(red, { thread: 2 * (40 / side), angle: 30 });
+  assert.deepEqual(decodedImage(doc.psd, guid(1)), expected);
+});
+
+test("matchColor keeps the embroidery of the layer it matches", async () => {
+  const doc = await redLogo([4, 4, 24, 24]);
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  await doc.matchColor("Logo", "#aa2222");
+  const image = decodedImage(doc.psd, guid(1))!;
+  const flat = rasterFrom(40, 40, () => [image.data[0]!, image.data[1]!, image.data[2]!, 255]);
+  assert.notDeepEqual(image.data, flat.data);
+  assert.equal(image.data.length, 40 * 40 * 4);
 });

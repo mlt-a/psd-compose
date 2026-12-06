@@ -448,6 +448,9 @@ function warnSmartObject(layer: Layer, ag: AgLayer, warnings: Noted[]): void {
   for (const { code, feature } of issues) warn(warnings, code, "stored", feature, layer);
   if (issues.length > 0) return;
   const placed = ag.placedLayer!;
+  if (layer.smartObject!.warp.style === "cylinder") {
+    warn(warnings, "warp", "approximate", "cylinder warp", layer);
+  }
   const filters = layer.smartObject!.filters;
   if (placed.warp?.customEnvelopeWarp?.quiltSliceX?.length) {
     warn(warnings, "warp", "approximate", "quilt warp slices", layer);

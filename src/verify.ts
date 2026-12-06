@@ -198,13 +198,13 @@ function missingFeatures(warnings: Warning[]): DocumentVerification["missing"] {
   return [...counts.values()];
 }
 
-export type Placement = "mesh" | "perspective" | "plain";
+export type Placement = "cylinder" | "mesh" | "perspective" | "plain";
 
 export interface LayerVerification {
   id: number;
   name: string;
   selector: string;
-  /** The placement: a custom warp mesh, a non-rectangular quad, or a plain rectangle. */
+  /** The placement: a cylinder or custom warp mesh, a non-rectangular quad, or a plain rectangle. */
   kind: Placement;
   /** Types of the smart filters applied to the layer. */
   filters: string[];
@@ -374,6 +374,7 @@ function pixelAt(image: { width: number; height: number }, x: number, y: number)
 function placementOf(layer: Layer): Placement {
   const smart = layer.smartObject!;
   if (smart.warp.style === "custom") return "mesh";
+  if (smart.warp.style === "cylinder") return "cylinder";
   const [a, b, c, d] = smart.quad;
   const tolerance = 0.5;
   const rectangle =

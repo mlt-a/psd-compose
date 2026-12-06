@@ -2,6 +2,7 @@ import type { Layer, PsdDocument, Quad } from "../psd/model.ts";
 import { placedData } from "../psd/pixels.ts";
 import type { Pyramid } from "../raster/sample.ts";
 import { contentOf, releaseContent } from "./content.ts";
+import { cylinderLattice, cylinderRecordOf } from "./cylinder.ts";
 import { drawLattices, marginBounds } from "./draw.ts";
 import type { SmartObjectPixels } from "./draw.ts";
 import {
@@ -32,7 +33,7 @@ const OFF_HORIZON: readonly [number, number] = [NaN, NaN];
 const renders = new WeakMap<Layer, SmartObjectRender>();
 
 /** Warp styles drawn from the content. Other styles keep their stored pixels. */
-export const RENDERED_WARPS = new Set(["none", "custom"]);
+export const RENDERED_WARPS = new Set(["none", "custom", "cylinder"]);
 
 /**
  * What stops the layer from being recomputed from its content, as the file describes it. The
@@ -54,6 +55,12 @@ export function renderIssues(layer: Layer): RenderIssue[] {
       code: "warp",
       feature: "custom warp without a usable mesh",
       reason: "the warp mesh is not usable",
+    });
+  } else if (style === "cylinder" && !cylinderRecordOf(placedData(layer)?.warp)) {
+    issues.push({
+      code: "warp",
+      feature: "cylinder warp without usable values",
+      reason: "the cylinder warp values are not usable",
     });
   }
   return [...issues, ...unfilterable(layer)];
@@ -103,15 +110,31 @@ function compute(
     releaseContent(doc, smart);
     return content;
   }
-  // Styles without a mesh of their own draw the content flat, in the quad.
-  const grid = meshGridOf(placed.warp) ?? identityGrid();
   const { pyramid, width, height } = content;
   try {
     // Filters work on the layer as the document shows it, and may pull in content from outside
     // the canvas, as far as their own reach.
     const filtered = hasFilters(layer);
     const margin = filtered ? filterMargin(layer, doc) : 0;
-    const pixels = warpToDocument(pyramid, width, height, grid, smart.quad, doc, margin);
+    const record = smart.warp.style === "cylinder" ? cylinderRecordOf(placed.warp) : undefined;
+    const pixels = record
+      ? drawLattices(
+          pyramid,
+          width,
+          height,
+          [cylinderLattice(record, smart.quad, { width, height })],
+          marginBounds(doc, margin),
+        )
+      : // Styles without a mesh of their own draw the content flat, in the quad.
+        warpToDocument(
+          pyramid,
+          width,
+          height,
+          meshGridOf(placed.warp) ?? identityGrid(),
+          smart.quad,
+          doc,
+          margin,
+        );
     return { pixels: filtered ? applyFilters(layer, pixels, doc, margin) : pixels };
   } catch (error) {
     // A degenerate quad or hull has no homography: draw the stored pixels instead of failing.

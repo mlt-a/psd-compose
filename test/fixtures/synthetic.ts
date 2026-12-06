@@ -35,7 +35,13 @@ export function pixelLayer(name: string, options: { hidden?: boolean } = {}): La
 
 export function smartObjectLayer(
   name: string,
-  options: { sourceId: string; hidden?: boolean; x?: number; warpStyle?: WarpStyle },
+  options: {
+    sourceId: string;
+    hidden?: boolean;
+    x?: number;
+    warpStyle?: WarpStyle;
+    warpValues?: number[];
+  },
 ): Layer {
   const x = options.x ?? 0;
   return {
@@ -51,7 +57,7 @@ export function smartObjectLayer(
       transform: [x, 0, x + 16, 0, x + 16, 16, x, 16],
       width: 100,
       height: 50,
-      warp: { style: options.warpStyle ?? "none" },
+      warp: { style: options.warpStyle ?? "none", values: options.warpValues },
     },
   };
 }

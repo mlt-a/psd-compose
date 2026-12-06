@@ -15,9 +15,30 @@ export interface Placement {
 }
 
 const SYNTAX = `"<source>@<x>,<y>,w=<width>[,bg=#rrggbb]"`;
-const NUMBER = String.raw`-?(?:\d+\.?\d*|\.\d+)`;
-const START = new RegExp(String.raw`^\s*${NUMBER}\s*,`);
-const ITEM = new RegExp(String.raw`^(w|bg)=(${NUMBER}|#[0-9a-f]{6})$`, "i");
+/** A number as option suffixes write it. */
+export const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
+
+/**
+ * The `key=value` items of an option suffix, by key in lower case. The values are not checked.
+ * `fail` builds the error for an item whose key is not one of `keys`, or is given twice.
+ */
+export function parseItems<K extends string>(
+  items: string[],
+  keys: readonly K[],
+  fail: (why: string) => Error,
+): Partial<Record<K, string>> {
+  const found: Partial<Record<K, string>> = {};
+  for (const item of items) {
+    const [key, value, ...extra] = item.trim().split("=");
+    const name = key!.toLowerCase() as K;
+    if (!keys.includes(name) || value === undefined || extra.length > 0) {
+      throw fail(`unknown part "${item}"`);
+    }
+    if (found[name] !== undefined) throw fail(`"${name}=" is given twice`);
+    found[name] = value;
+  }
+  return found;
+}
 
 /**
  * Splits a `--replace` value into its source and its placement suffix, `@<x>,<y>,w=<width>`
@@ -30,29 +51,18 @@ export function parsePlacedSource(value: string): { source: string; placement?: 
   const at = value.lastIndexOf("@");
   if (at < 0) return { source: value };
   const suffix = value.slice(at + 1);
-  if (!START.test(suffix)) return { source: value };
+  const [x, y, ...rest] = suffix.split(",").map((part) => part.trim());
+  if (y === undefined || !NUMBER.test(x!)) return { source: value };
   const fail = (why: string) =>
     new Error(`Invalid placement "@${suffix}": ${why}. Expected ${SYNTAX}`);
-  const [x, y, ...rest] = suffix.split(",").map((part) => part.trim());
-  if (!new RegExp(`^${NUMBER}$`).test(y ?? "")) throw fail("the center needs two numbers");
-  const placement: Placement = { x: Number(x), y: Number(y), width: NaN };
-  const seen = new Set<string>();
-  for (const part of rest) {
-    const item = ITEM.exec(part);
-    if (!item) throw fail(`unknown part "${part}"`);
-    const key = item[1]!.toLowerCase();
-    if (seen.has(key)) throw fail(`"${key}=" is given twice`);
-    seen.add(key);
-    if (key === "bg") {
-      if (!item[2]!.startsWith("#")) throw fail("bg= takes a #rrggbb color");
-      placement.background = item[2]!.toLowerCase();
-    } else {
-      if (item[2]!.startsWith("#")) throw fail("w= takes a number");
-      placement.width = Number(item[2]);
-    }
-  }
-  if (!seen.has("w")) throw fail("w= is required");
+  if (!NUMBER.test(y)) throw fail("the center needs two numbers");
+  const { w, bg } = parseItems(rest, ["w", "bg"], fail);
+  if (bg !== undefined && !isHexColor(bg)) throw fail("bg= takes a #rrggbb color");
+  if (w === undefined) throw fail("w= is required");
+  if (!NUMBER.test(w)) throw fail("w= takes a number");
+  const placement: Placement = { x: Number(x), y: Number(y), width: Number(w) };
   if (!(placement.width > 0)) throw fail("w= must be greater than 0");
+  if (bg !== undefined) placement.background = bg.toLowerCase();
   return { source: value.slice(0, at), placement };
 }
 

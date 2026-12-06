@@ -1,20 +1,20 @@
 /**
  * Exact Euclidean distances to the edge of a shape: a pixel is inside where `alpha >= 0.5`.
- * `inside` holds, for each inside pixel, the distance between its center and the nearest outside
- * pixel's center, 0 elsewhere. `outside` is the same from the other side. A side with no pixel
- * leaves the other at a huge value.
+ * On the `inside` side, each inside pixel gets the distance between its center and the nearest
+ * outside pixel's center, and every other pixel 0. The `outside` side is the same from the other
+ * side. A shape with no pixel on the other side leaves a huge value.
  */
-export function edgeDistances(
+export function edgeDistance(
   alpha: ArrayLike<number>,
   width: number,
   height: number,
-): { inside: Float32Array; outside: Float32Array } {
+  side: "inside" | "outside",
+): Float32Array {
+  // The pixels the distance is measured to: those of the other side.
+  const edge = side === "inside" ? 0 : 1;
   const isInside = new Uint8Array(width * height);
   for (let i = 0; i < isInside.length; i++) isInside[i] = alpha[i]! >= 0.5 ? 1 : 0;
-  return {
-    inside: distanceTo(isInside, 0, width, height),
-    outside: distanceTo(isInside, 1, width, height),
-  };
+  return distanceTo(isInside, edge, width, height);
 }
 
 /** Stands for "no pixel of the set on this line yet": large, but finite so that sums stay ordered. */

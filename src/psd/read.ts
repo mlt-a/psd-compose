@@ -241,7 +241,6 @@ export function parsePsd(data: Uint8Array, { pixels = true }: ReadOptions = {}):
     height: raw.height,
     colorMode,
     bitsPerChannel,
-    // Photoshop's defaults, for a file that does not store them.
     globalAngle: raw.imageResources?.globalAngle ?? 120,
     globalAltitude: raw.imageResources?.globalAltitude ?? 30,
     layers,
@@ -383,9 +382,15 @@ function warnVectorMask(
  * chisel soft edge as chisel hard, the gloss contour as linear, no shape contour, no texture.
  */
 function warnBevel(bevel: LayerEffectBevel, kind: LayerKind, layerId: number, noted: Noted[]) {
-  // Effects are drawn from a layer's own pixels: a group has none.
-  if (kind === "group") {
-    warn(noted, "effect", "unsupported", "bevel and emboss of a group", layerId);
+  // Effects are drawn from a layer's own pixels: a group and an adjustment have none.
+  if (kind === "group" || kind === "adjustment") {
+    warn(
+      noted,
+      "effect",
+      "unsupported",
+      `bevel and emboss of ${kind === "group" ? "a group" : "an adjustment layer"}`,
+      layerId,
+    );
     return;
   }
   // The stroke it would follow is not drawn.

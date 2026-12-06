@@ -1,6 +1,6 @@
 import type { BlendMode, PixelData } from "ag-psd";
 import { bevelData, layerImage, previewImage } from "../psd/pixels.ts";
-import { createWarning, isHexColor } from "../psd/model.ts";
+import { addWarningOnce, createWarning, isHexColor } from "../psd/model.ts";
 import type { Bounds, Layer, PsdDocument } from "../psd/model.ts";
 import { BAND_ROWS, storeBand } from "../raster/buffer.ts";
 import { renderSmartObject, unrenderable } from "../smart-object/render.ts";
@@ -30,8 +30,6 @@ interface DrawOptions {
   clip?: Band;
   /** Compose a group on its own even when it is pass-through. */
   isolate?: boolean;
-  /** Leave out the layer effects: a clipping base's shape is its pixels alone. */
-  bare?: boolean;
 }
 
 export interface ComposeOptions {
@@ -49,6 +47,10 @@ interface Context {
   free: Float32Array[];
 }
 
+function makeContext(doc: PsdDocument, storedPixels = false): Context {
+  return { doc, storedPixels, width: doc.width, masks: new Map(), free: [] };
+}
+
 /** Composes the document strip by strip, so memory does not grow with the image height. */
 export function composeBands(
   doc: PsdDocument,
@@ -58,18 +60,29 @@ export function composeBands(
   if (doc.bitsPerChannel !== 8) {
     throw new Error(`Cannot render a ${doc.bitsPerChannel}-bit document: only 8-bit is supported`);
   }
-  const ctx: Context = {
+  drawBands(
     doc,
-    storedPixels: !!options.storedPixels,
-    width: doc.width,
-    masks: new Map(),
-    free: [],
-  };
+    (ctx, canvas) => {
+      if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
+      else composeLayers(ctx, doc.layers, canvas);
+    },
+    onBand,
+    options,
+  );
+}
+
+/** Draws each strip of the canvas with `draw`, then hands it to `onBand`. */
+function drawBands(
+  doc: PsdDocument,
+  draw: (ctx: Context, canvas: Band) => void,
+  onBand: (band: Band) => void,
+  options: ComposeOptions,
+): void {
+  const ctx = makeContext(doc, options.storedPixels);
   for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
     if (skipBand(options, y0, doc.height)) continue;
     const canvas = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
-    if (doc.layers.length === 0) paintPreview(canvas, previewImage(doc));
-    else composeLayers(ctx, doc.layers, canvas);
+    draw(ctx, canvas);
     onBand(canvas);
     release(ctx, canvas);
   }
@@ -91,21 +104,21 @@ export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): 
 
 /**
  * One layer drawn alone on a transparent canvas: with its own masks and fill opacity, in normal
- * mode at full opacity, whether it is visible or not. A group is composed from its children.
+ * mode at full opacity, whether it is visible or not, without its effects. A group is composed
+ * from its children.
  */
 export function renderLayer(doc: PsdDocument, layer: Layer): Raster {
-  const ctx: Context = { doc, storedPixels: false, width: doc.width, masks: new Map(), free: [] };
   const raster: Raster = {
     width: doc.width,
     height: doc.height,
     data: new Uint8ClampedArray(doc.width * doc.height * 4),
   };
-  for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
-    const band = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
-    drawLayer(ctx, layer, band, { mode: "normal", opacity: 1, isolate: true });
-    storeBand(band, raster);
-    release(ctx, band);
-  }
+  drawBands(
+    doc,
+    (ctx, canvas) => drawLayer(ctx, layer, canvas, { mode: "normal", opacity: 1, isolate: true }),
+    (band) => storeBand(band, raster),
+    {},
+  );
   return raster;
 }
 
@@ -135,13 +148,7 @@ export function layerCoverage(
     if (!base?.visible) return;
     bases.push(base);
   }
-  const ctx: Context = {
-    doc,
-    storedPixels: !!options.storedPixels,
-    width: doc.width,
-    masks: new Map(),
-    free: [],
-  };
+  const ctx = makeContext(doc, options.storedPixels);
   const source = layerSource(ctx, layer);
   if (!source) return;
   const masks = chain.flatMap((link) => maskOf(ctx, link.layer));
@@ -151,7 +158,7 @@ export function layerCoverage(
     const rows = Math.min(BAND_ROWS, doc.height - y0);
     const shapes = bases.map((base) => {
       const shape = acquire(ctx, y0, rows);
-      drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true, bare: true });
+      drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
       return shape;
     });
     const coverage = new Float32Array(doc.width * rows);
@@ -331,27 +338,33 @@ function composeLayers(ctx: Context, layers: Layer[], canvas: Band): void {
 
 function drawStack(ctx: Context, base: Layer, clipped: Layer[], canvas: Band): void {
   if (clipped.length === 0) {
-    drawLayer(ctx, base, canvas, {});
+    drawShown(ctx, base, canvas, {});
     return;
   }
-  // The base alone, with its mask and fill opacity but not its opacity or blend mode.
+  // The base alone, with its mask and fill opacity but not its opacity, blend mode or effects.
   const shape = acquire(ctx, canvas.y0, canvas.rows);
-  drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true, bare: true });
+  drawLayer(ctx, base, shape, { mode: "normal", opacity: 1, isolate: true });
   if (base.blendClippedElements) {
     // The clipped layers blend onto the base, then the result blends onto the canvas with the
     // base's own mode and opacity. The base alpha is applied once, as the stack's shape. The
     // base's effects then land over the whole stack.
-    for (const layer of clipped) drawLayer(ctx, layer, shape, { atop: true });
+    for (const layer of clipped) drawShown(ctx, layer, shape, { atop: true });
     blendSource(ctx, canvas, bandSource(shape), [], {
       mode: base.blendMode,
       opacity: base.opacity,
     });
-    drawEffects(ctx, base, canvas, maskOf(ctx, base), { opacity: base.opacity });
+    drawEffects(ctx, base, canvas, {});
   } else {
-    drawLayer(ctx, base, canvas, {});
-    for (const layer of clipped) drawLayer(ctx, layer, canvas, { clip: shape });
+    drawShown(ctx, base, canvas, {});
+    for (const layer of clipped) drawShown(ctx, layer, canvas, { clip: shape });
   }
   release(ctx, shape);
+}
+
+/** A layer as the document shows it: the layer, then its effects over it. */
+function drawShown(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
+  drawLayer(ctx, layer, dst, options);
+  drawEffects(ctx, layer, dst, options);
 }
 
 function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
@@ -382,37 +395,28 @@ function drawLayer(ctx: Context, layer: Layer, dst: Band, options: DrawOptions):
     opacity,
     atop: options.atop || !!adjust,
   });
-  if (!adjust && !options.bare) drawEffects(ctx, layer, dst, mask, { ...options, opacity });
 }
 
 /**
- * The bevel of a layer, over the layer: each plane with its own blend mode, under the layer's
- * mask and opacity but not its fill opacity.
+ * The bevel of a layer, over the layer as `drawLayer` drew it with `options`: each plane with its
+ * own blend mode, under the layer's mask and opacity but not its fill opacity. Groups and
+ * adjustments have none.
  */
-function drawEffects(
-  ctx: Context,
-  layer: Layer,
-  dst: Band,
-  mask: MaskPlane[],
-  options: DrawOptions,
-): void {
-  if (!bevelData(layer)) return;
+function drawEffects(ctx: Context, layer: Layer, dst: Band, options: DrawOptions): void {
+  if (!bevelData(layer) || layer.children || adjustmentOf(layer)) return;
   const pixels = layerPixels(ctx, layer);
   if (!pixels) {
     // The relief is drawn from the layer's own pixels: a color fill or a recolored shape has none.
-    const warning = createWarning(
-      "effect",
-      "unsupported",
-      "bevel and emboss without pixels",
-      layer,
-    );
-    if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === warning.message)) {
-      ctx.doc.warnings.push(warning);
+    if (layer.kind === "fill") {
+      const feature = "bevel and emboss without pixels";
+      addWarningOnce(ctx.doc, createWarning("effect", "unsupported", feature, layer));
     }
     return;
   }
+  const mask = maskOf(ctx, layer);
+  const opacity = options.opacity ?? layer.opacity;
   for (const pass of bevelPasses(ctx.doc, layer, pixels.image, pixels.bounds)) {
-    blendSource(ctx, dst, pass.source, mask, { ...options, mode: pass.mode });
+    blendSource(ctx, dst, pass.source, mask, { ...options, opacity, mode: pass.mode });
   }
 }
 
@@ -424,16 +428,10 @@ function smartObjectPixels(ctx: Context, layer: Layer) {
   if (ctx.storedPixels || unrenderable(layer)) return undefined;
   const render = renderSmartObject(ctx.doc, layer, renderDocument);
   if ("pixels" in render) return render.pixels;
-  const warning = createWarning(
-    "smart-object",
-    "stored",
-    "smart object content",
-    layer,
-    render.reason,
+  addWarningOnce(
+    ctx.doc,
+    createWarning("smart-object", "stored", "smart object content", layer, render.reason),
   );
-  if (!ctx.doc.warnings.some((w) => w.layerId === layer.id && w.message === warning.message)) {
-    ctx.doc.warnings.push(warning);
-  }
   return undefined;
 }
 

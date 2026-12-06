@@ -1,8 +1,8 @@
 import type { Filter } from "ag-psd";
 import type { Bounds, Layer } from "../psd/model.ts";
 import { addedDisplace, displacementMap, hasDisplacementMap, placedData } from "../psd/pixels.ts";
+import type { Displacement } from "../psd/pixels.ts";
 import { gaussianBlur } from "../raster/blur.ts";
-import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
 import { drawLattices, marginBounds, premultiply, unpremultiply } from "./draw.ts";
 import type { Lattice, SmartObjectPixels } from "./draw.ts";
@@ -21,8 +21,27 @@ function enabledFilters(layer: Layer): Filter[] {
   return list.filter((_, i) => infos[i]?.enabled);
 }
 
+/** A filter to apply: each displace carries its map, the file's or the one `--displace` added. */
+type FilterStep =
+  | Exclude<Filter, { type: "displace" }>
+  | { type: "displace"; filter: Displacement };
+
+/** The enabled filters of the file, then the displacement added by `--displace`. */
+function filterSteps(layer: Layer): FilterStep[] {
+  const steps = enabledFilters(layer).map((filter): FilterStep => {
+    if (filter.type !== "displace") return filter;
+    const { horizontalScale, verticalScale } = filter.filter;
+    return {
+      type: "displace",
+      filter: { map: displacementMap(layer)!, horizontalScale, verticalScale },
+    };
+  });
+  const added = addedDisplace(layer);
+  return added ? [...steps, { type: "displace", filter: added }] : steps;
+}
+
 export function hasFilters(layer: Layer): boolean {
-  return enabledFilters(layer).length > 0 || !!addedDisplace(layer);
+  return filterSteps(layer).length > 0;
 }
 
 /** Smart filters drawn from the content. A layer with any other filter keeps its stored pixels. */
@@ -76,15 +95,13 @@ const displaceReach = (scale: number) => Math.ceil((Math.abs(scale) * 128) / 100
  * How far outside the canvas the layer must be drawn for its filters to read all they need. The
  * reaches of blur and displace add up along the list, read from the last filter to the first. A
  * perspective warp reads the box of its source vertices. Never more than half the document: that
- * is the farthest a perspective warp is known to pull content from. A displacement added by
- * `--displace` comes after the filters of the file.
+ * is the farthest a perspective warp is known to pull content from.
  */
 export function filterMargin(layer: Layer, canvas: { width: number; height: number }): number {
   const cap = Math.ceil(Math.max(canvas.width, canvas.height) / 2);
-  const added = addedDisplace(layer);
-  let need = added ? displaceReach(added.scale) : 0;
-  let margin = need;
-  for (const filter of enabledFilters(layer).toReversed()) {
+  let need = 0;
+  let margin = 0;
+  for (const filter of filterSteps(layer).toReversed()) {
     if (filter.type === "gaussian blur") {
       const sigma = filter.filter.radius.value;
       if (sigma > 0) need += Math.ceil(sigma * 3);
@@ -121,20 +138,15 @@ export function applyFilters(
 ): SmartObjectPixels {
   const limit = marginBounds(canvas, margin);
   let result = pixels;
-  for (const filter of enabledFilters(layer)) {
+  for (const filter of filterSteps(layer)) {
     if (filter.type === "gaussian blur") {
       // Photoshop's radius is the standard deviation, not half of it: see docs/fidelity.md.
       result = blur(result, filter.filter.radius.value, limit);
     } else if (filter.type === "perspective warp") {
       result = perspectiveWarp(result, filter.filter, limit);
     } else if (filter.type === "displace") {
-      result = displace(result, filter.filter, displacementMap(layer)!, canvas, limit);
+      result = displace(result, filter.filter, canvas, limit);
     }
-  }
-  const added = addedDisplace(layer);
-  if (added) {
-    const scales = { horizontalScale: added.scale, verticalScale: added.scale };
-    result = displace(result, scales, added.map, canvas, limit);
   }
   return crop(result, { left: 0, top: 0, right: canvas.width, bottom: canvas.height });
 }
@@ -308,8 +320,6 @@ export function perspectiveWarp(
   return drawLattices(buildPyramid(padded), width, height, lattices, limit);
 }
 
-type Displace = Extract<Filter, { type: "displace" }>["filter"];
-
 /**
  * The displace filter: each pixel reads the layer at an offset set by the map under it. The map
  * is stretched over the canvas, 128 leaves a pixel in place, and a scale of 100% moves it by up
@@ -317,14 +327,12 @@ type Displace = Extract<Filter, { type: "displace" }>["filter"];
  */
 function displace(
   pixels: SmartObjectPixels,
-  filter: Pick<Displace, "horizontalScale" | "verticalScale">,
-  map: Raster,
+  { map, horizontalScale, verticalScale }: Displacement,
   canvas: { width: number; height: number },
   limit: Bounds,
 ): SmartObjectPixels {
   const { bounds, image } = pixels;
   if (image.width === 0 || image.height === 0) return pixels;
-  const { horizontalScale, verticalScale } = filter;
   const left = Math.max(limit.left, bounds.left - displaceReach(horizontalScale));
   const top = Math.max(limit.top, bounds.top - displaceReach(verticalScale));
   const right = Math.min(limit.right, bounds.right + displaceReach(horizontalScale));

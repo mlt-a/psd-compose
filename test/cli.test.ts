@@ -12,6 +12,7 @@ import {
   pixel,
   pixelLayer,
   smartObjectLayer,
+  stepLayer,
   writeFixture,
 } from "./fixtures/synthetic.ts";
 
@@ -135,13 +136,9 @@ test("--displace reads the options after the last @, and keeps an @ in a layer n
   // Gray 100 for x < 8 and 200 beyond: the mean under the logo (x 0..16) is 150, a step of 50
   // each way, so a scale of 10 reads the content 5 px away: left of the step to the left, right
   // of it to the right.
-  const data = new Uint8ClampedArray(64 * 64 * 4);
-  for (let i = 0; i < data.length; i += 4) data.set([0, 0, 0, 255], i);
-  for (let i = 0; i < data.length; i += 4) data.fill((i / 4) % 64 < 8 ? 100 : 200, i, i + 3);
-  const map = { ...pixelLayer("Map@2x"), imageData: { width: 64, height: 64, data } };
   const psd = await writeFixture([
     pixelLayer("Background"),
-    map,
+    stepLayer("Map@2x", 8),
     smartObjectLayer("Logo", { sourceId: guid(1) }),
   ]);
   const out = await outPath();

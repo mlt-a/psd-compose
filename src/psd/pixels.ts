@@ -3,6 +3,7 @@ import type {
   Layer as AgLayer,
   LayerEffectBevel,
   LayerEffectPatternOverlay,
+  LayerEffectsInfo,
   LayerVectorMask,
   LinkedFile,
   PatternInfo,
@@ -67,18 +68,22 @@ export function vectorMaskData(layer: Layer): LayerVectorMask | undefined {
   return mask && !mask.disable ? mask : undefined;
 }
 
-/** The pattern overlay effect when it is enabled. */
-export function patternOverlayData(layer: Layer): LayerEffectPatternOverlay | undefined {
-  const ag = layers.get(layer);
-  const overlay = ag?.effects?.patternOverlay;
-  return ag?.effects && !ag.effects.disabled && overlay?.enabled !== false ? overlay : undefined;
+/** A layer effect when it is enabled, and the layer's effects too. */
+function enabledEffect<K extends "patternOverlay" | "bevel">(
+  layer: Layer,
+  key: K,
+): LayerEffectsInfo[K] | undefined {
+  const effects = layers.get(layer)?.effects;
+  const effect = effects?.[key];
+  return effects && !effects.disabled && effect?.enabled !== false ? effect : undefined;
 }
 
-/** The bevel and emboss effect when it is enabled. */
+export function patternOverlayData(layer: Layer): LayerEffectPatternOverlay | undefined {
+  return enabledEffect(layer, "patternOverlay");
+}
+
 export function bevelData(layer: Layer): LayerEffectBevel | undefined {
-  const ag = layers.get(layer);
-  const bevel = ag?.effects?.bevel;
-  return ag?.effects && !ag.effects.disabled && bevel?.enabled !== false ? bevel : undefined;
+  return enabledEffect(layer, "bevel");
 }
 
 export function linkLinkedFiles(doc: PsdDocument, list: LinkedFile[] | undefined): void {
@@ -141,18 +146,24 @@ export function hasDisplacementMap(layer: Layer): boolean {
   return foundMaps.has(layer);
 }
 
-/** A displacement added by `--displace`: the map is the size of the canvas, `scale` is in percent. */
-export interface AddedDisplace {
+/**
+ * A displacement: `map` is stretched over the canvas, the scales are in percent (100 moves a
+ * pixel by up to 128 px).
+ */
+export interface Displacement {
   map: Raster;
-  scale: number;
+  horizontalScale: number;
+  verticalScale: number;
 }
 
-const addedDisplaces = new WeakMap<Layer, AddedDisplace>();
+/** Displacements added by `--displace`, applied after the filters of the file. */
+const addedDisplaces = new WeakMap<Layer, Displacement>();
 
-export function linkAddedDisplace(layer: Layer, added: AddedDisplace): void {
-  addedDisplaces.set(layer, added);
+export function linkAddedDisplace(layer: Layer, added: Displacement | undefined): void {
+  if (added) addedDisplaces.set(layer, added);
+  else addedDisplaces.delete(layer);
 }
 
-export function addedDisplace(layer: Layer): AddedDisplace | undefined {
+export function addedDisplace(layer: Layer): Displacement | undefined {
   return addedDisplaces.get(layer);
 }

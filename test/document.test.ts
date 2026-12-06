@@ -14,6 +14,7 @@ import {
   guid,
   pixel,
   solidLayer,
+  stepLayer,
   texturedLayer,
   writeFixture,
 } from "./fixtures/synthetic.ts";
@@ -653,32 +654,12 @@ test("a placement suffix is read after the last @ only when it is complete", () 
   }
 });
 
-/** A map layer: gray 100 on the left half of the canvas, gray 200 on the right half. */
-function steps(options: { hidden?: boolean; rect?: [number, number, number, number] } = {}): Layer {
-  const [left, top, right, bottom] = options.rect ?? [0, 0, 64, 64];
-  const width = right - left;
-  const data = new Uint8ClampedArray(width * (bottom - top) * 4);
-  for (let i = 0; i < data.length; i += 4) {
-    const gray = left + ((i / 4) % width) < 32 ? 100 : 200;
-    data.set([gray, gray, gray, 255], i);
-  }
-  return {
-    name: "Map",
-    left,
-    top,
-    right,
-    bottom,
-    hidden: options.hidden ?? false,
-    imageData: { width, height: bottom - top, data },
-  };
-}
-
 const RED = [255, 0, 0, 255];
 
 test("displace moves a smart object by the luminance of a layer, around its mean under it", async () => {
   // Under the logo (x 4..44) the mean is 130: gray 200 is +70 and gray 100 is -30. A scale of
   // 10 reads the content 7 px to the right on the right half and 3 px to the left on the left half.
-  const doc = await openOver([steps(), placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const doc = await openOver([stepLayer("Map", 32), placed("Logo", guid(1), [4, 4, 44, 44])]);
   await doc.replaceSmartObject("Logo", "#ff0000");
   doc.displace("Logo", "Map", { scale: 10, blur: 0 });
   const raster = doc.render();
@@ -689,13 +670,30 @@ test("displace moves a smart object by the luminance of a layer, around its mean
 });
 
 test("displace reads a hidden layer, which stays hidden", async () => {
-  const doc = await openOver([steps({ hidden: true }), placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const doc = await openOver([
+    stepLayer("Map", 32, { hidden: true }),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
   await doc.replaceSmartObject("Logo", "#ff0000");
   doc.displace("Logo", "Map", { scale: 10, blur: 0 });
   const raster = doc.render();
   assert.deepEqual(pixel(raster, 36, 24), RED);
   assert.notDeepEqual(pixel(raster, 37, 24), RED);
   assert.deepEqual(pixel(raster, 50, 24), WHITE);
+});
+
+test("displace reads the layer without its effects", async () => {
+  const render = async (effects: Layer["effects"]) => {
+    const map = { ...stepLayer("Map", 32, { hidden: true }), effects };
+    const doc = await openOver([map, placed("Logo", guid(1), [4, 4, 44, 44])]);
+    await doc.replaceSmartObject("Logo", "#ff0000");
+    doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+    return doc.render().data;
+  };
+  const bevel = await render({
+    bevel: { enabled: true, style: "inner bevel", size: { units: "Pixels", value: 8 } },
+  });
+  assert.deepEqual(bevel, await render(undefined));
 });
 
 test("a uniform layer displaces nothing, and a replacement keeps the displacement", async () => {
@@ -708,16 +706,44 @@ test("a uniform layer displaces nothing, and a replacement keeps the displacemen
   flat.displace("Logo", "Map");
   assert.deepEqual(flat.render().data, before);
 
-  const doc = await openOver([steps(), placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const doc = await openOver([stepLayer("Map", 32), placed("Logo", guid(1), [4, 4, 44, 44])]);
   doc.displace("Logo", "Map", { scale: 10, blur: 0 });
   await doc.replaceSmartObject("Logo", "#ff0000");
   assert.notDeepEqual(pixel(doc.render(), 37, 24), RED);
   assert.deepEqual(pixel(doc.render(), 36, 24), RED);
 });
 
+test("a second displace on the same layer is measured as a first one", async () => {
+  const render = async (first?: string) => {
+    const doc = await openOver([
+      stepLayer("A", 32, { hidden: true }),
+      stepLayer("B", 20, { hidden: true }),
+      placed("Logo", guid(1), [4, 4, 44, 44]),
+    ]);
+    await doc.replaceSmartObject("Logo", "#ff0000");
+    if (first) doc.displace("Logo", first, { scale: 100, blur: 0 });
+    doc.displace("Logo", "B", { scale: 100, blur: 0 });
+    return doc.render().data;
+  };
+  assert.deepEqual(await render("A"), await render());
+});
+
+test("a displace that fails keeps the one before it", async () => {
+  const doc = await openOver([
+    stepLayer("Map", 32, { hidden: true }),
+    stepLayer("Far", 32, { hidden: true, rect: [50, 50, 60, 60] }),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.displace("Logo", "Map", { scale: 10, blur: 0 });
+  const before = doc.render().data.slice();
+  assert.throws(() => doc.displace("Logo", "Far"), /does not cover the smart object/);
+  assert.deepEqual(doc.render().data, before);
+});
+
 test("displace refuses a target that is not a smart object and a layer that does not cover it", async () => {
   const doc = await openOver([
-    steps({ rect: [50, 50, 60, 60] }),
+    stepLayer("Map", 32, { rect: [50, 50, 60, 60] }),
     placed("Logo", guid(1), [4, 4, 44, 44]),
   ]);
   assert.throws(() => doc.displace("Map", "Background"), /No smart object matches "Map"/);

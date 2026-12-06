@@ -8,7 +8,7 @@ import "../src/psd/ag-runtime.ts";
 import { Document } from "../src/document.ts";
 import { renderDocument } from "../src/composite/compose.ts";
 import { parsePsd } from "../src/psd/read.ts";
-import { edgeDistances } from "../src/raster/distance.ts";
+import { edgeDistance } from "../src/raster/distance.ts";
 import { guid, pixel, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const SIZE = 32;
@@ -111,6 +111,48 @@ test("every drawn bevel is approximate, a stroke emboss is unsupported", () => {
   assert.equal(stroke.red(16, 8), 128);
 });
 
+test("a bevel on a group is unsupported and draws nothing", () => {
+  const bytes = writePsdUint8Array({
+    width: SIZE,
+    height: SIZE,
+    children: [
+      solidLayer("Background", GRAY, {}, SIZE),
+      {
+        name: "Group",
+        effects: { bevel: bevel() },
+        children: [solidLayer("Square", GRAY, { rect: SQUARE }, SIZE)],
+      },
+    ],
+  } as never);
+  const doc = parsePsd(bytes);
+  assert.deepEqual(
+    doc.warnings.map((w) => w.message),
+    ['unsupported: bevel and emboss of a group on "Group"'],
+  );
+  assert.equal(pixel(renderDocument(doc), 16, 8)[0], 128);
+});
+
+test("a bevel on an adjustment layer is unsupported and draws nothing", () => {
+  const bytes = writePsdUint8Array({
+    width: SIZE,
+    height: SIZE,
+    children: [
+      solidLayer("Background", GRAY, {}, SIZE),
+      {
+        name: "Levels",
+        adjustment: { type: "levels", channels: [] },
+        effects: { bevel: bevel() },
+      },
+    ],
+  } as never);
+  const doc = parsePsd(bytes);
+  assert.deepEqual(
+    doc.warnings.map((w) => w.message),
+    ['unsupported: bevel and emboss of an adjustment layer on "Levels"'],
+  );
+  assert.equal(pixel(renderDocument(doc), 16, 8)[0], 128);
+});
+
 /** The distance from each pixel to the nearest pixel of the other side, by brute force. */
 function bruteDistances(inside: boolean[], width: number) {
   return inside.map((self, i) => {
@@ -136,7 +178,10 @@ test("edge distances are exact on a disk and a square", () => {
       shape(i % width, Math.floor(i / width)),
     );
     const alpha = inside.map((v) => (v ? 1 : 0));
-    const found = edgeDistances(alpha, width, width);
+    const found = {
+      inside: edgeDistance(alpha, width, width, "inside"),
+      outside: edgeDistance(alpha, width, width, "outside"),
+    };
     for (const [i, expected] of bruteDistances(inside, width).entries()) {
       const actual = inside[i] ? found.inside[i]! : found.outside[i]!;
       assert.ok(Math.abs(actual - expected) < 1e-5, `pixel ${i}: ${actual} vs ${expected}`);
@@ -176,4 +221,34 @@ test("a replaced smart object gets the relief of its new shape", async () => {
   assert.equal(pixel(raster, 28, 8)[0], 128, "no relief left on the old edge");
   assert.ok(pixel(raster, 28, 18)[0]! > 128, "lit top edge of the new shape");
   assert.ok(pixel(raster, 28, 37)[0]! < 128, "bottom edge of the new shape in shadow");
+});
+
+test("an inner bevel does not light the edge of the document that cuts a larger smart object", async () => {
+  const path = await writeFixture([
+    solidLayer("Background", GRAY),
+    {
+      ...solidLayer("Logo", GRAY, { rect: [-8, -8, 72, 72] }),
+      effects: { bevel: bevel() },
+      placedLayer: {
+        id: guid(1),
+        placed: guid(2),
+        type: "raster",
+        transform: [-8, -8, 72, -8, 72, 72, -8, 72],
+        width: 80,
+        height: 80,
+        warp: { style: "none" },
+      },
+    },
+  ]);
+  const doc = await Document.open(path);
+  await doc.replaceSmartObject("Logo", "#808080");
+  const raster = doc.render();
+  for (const [x, y] of [
+    [32, 0],
+    [0, 32],
+    [32, 63],
+    [63, 32],
+  ] as const) {
+    assert.deepEqual(pixel(raster, x, y), [128, 128, 128, 255], `${x},${y}`);
+  }
 });

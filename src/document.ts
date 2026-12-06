@@ -12,7 +12,13 @@ import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
 import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
-import { forgetLayerImage, linkAddedDisplace, linkDecodedImage } from "./psd/pixels.ts";
+import {
+  addedDisplace,
+  forgetLayerImage,
+  linkAddedDisplace,
+  linkDecodedImage,
+} from "./psd/pixels.ts";
+import type { Displacement } from "./psd/pixels.ts";
 import { solveColor } from "./match-color.ts";
 import type { Rgb } from "./match-color.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -134,19 +140,15 @@ export class Document {
     source: string | Uint8Array,
     { fit = "contain", placement }: ReplaceOptions,
   ): Promise<Replacement> {
-    // The stored pixels are the old content: a replacement would change nothing on screen.
-    if (this.#storedPixels) {
-      throw new Error("Cannot replace the content of a smart object when drawing stored pixels");
-    }
     // Layers that share a source have the same content.
     const contents = new Map(targets.map((l) => [l.smartObject!.sourceId, l.smartObject!]));
     const affected = smartObjects(this.psd).filter((l) => contents.has(l.smartObject!.sourceId));
-    // A layer drawn from its stored pixels would keep the old content: refuse, do not skip it.
+    this.#assertRenderable(affected, "replace the content of");
     for (const l of affected) {
       const { contentWidth, contentHeight } = l.smartObject!;
-      const unsized = Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1;
-      const why = unrenderable(l) ?? (unsized ? "its size is unknown" : undefined);
-      if (why) throw new Error(`Cannot replace the content of "${l.selector}": ${why}`);
+      if (Math.round(contentWidth) < 1 || Math.round(contentHeight) < 1) {
+        throw new Error(`Cannot replace the content of "${l.selector}": its size is unknown`);
+      }
     }
     // A placement is a wrapper SVG per content size: read the logo once.
     const logo = placement && (await loadLogo(source));
@@ -199,6 +201,20 @@ export class Document {
   }
 
   /**
+   * Refuses smart objects drawn from their stored pixels, by the document or because they cannot
+   * be recomputed: `action` would not show on them. Refuse, do not skip them.
+   */
+  #assertRenderable(layers: Layer[], action: string): void {
+    if (this.#storedPixels) {
+      throw new Error(`Cannot ${action} a smart object when drawing stored pixels`);
+    }
+    for (const l of layers) {
+      const why = unrenderable(l);
+      if (why) throw new Error(`Cannot ${action} "${l.selector}": ${why}`);
+    }
+  }
+
+  /**
    * Displaces the smart objects a selector designates (see `resolveSelector`) by the luminance of
    * another layer, drawn alone with its masks and whether it is visible or not. That luminance,
    * relative to its mean under the smart objects, makes a displacement map (see `luminanceMap`)
@@ -206,34 +222,38 @@ export class Document {
    * replaces the first; a replacement of the content keeps it.
    */
   displace(selector: string, source: string, { scale = 10, blur = 2 }: DisplaceOptions = {}): void {
-    if (this.#storedPixels) {
-      throw new Error("Cannot displace a smart object when drawing stored pixels");
-    }
     if (!Number.isFinite(scale) || !Number.isFinite(blur) || blur < 0) {
       throw new Error("Cannot displace: scale must be a number and blur a number of 0 or more");
     }
     const targets = resolveSelector(this.psd, selector);
-    for (const l of targets) {
-      const why = unrenderable(l);
-      if (why) throw new Error(`Cannot displace "${l.selector}": ${why}`);
-    }
-    const layer = resolveLayer(this.psd, source);
-    const light = renderLayer(this.psd, layer);
-    // Where the smart objects show before the displacement, which the map is measured under.
-    const mean = meanLuminance(
-      light,
-      targets.map((l) => renderLayer(this.psd, l)),
-    );
+    this.#assertRenderable(targets, "displace");
+    const sourceLayer = resolveLayer(this.psd, source);
+    // The mean is measured under the smart objects as the file draws them, not under an earlier
+    // call's displacement. A call that fails leaves that displacement in place.
+    const previous = targets.map(addedDisplace);
+    const set = (displaces: (Displacement | undefined)[]) => {
+      for (const [i, l] of targets.entries()) {
+        linkAddedDisplace(l, displaces[i]);
+        invalidateRender(l);
+      }
+    };
+    set([]);
+    const light = renderLayer(this.psd, sourceLayer);
+    // Where the smart objects show before the displacement, which the map is measured under. One
+    // render at a time: each is the size of the canvas.
+    const psd = this.psd;
+    const coverages = (function* () {
+      for (const l of targets) yield renderLayer(psd, l);
+    })();
+    const mean = meanLuminance(light, coverages);
     if (mean === undefined) {
+      set(previous);
       throw new Error(
         `Cannot displace "${selector}" by "${source}": the layer does not cover the smart object`,
       );
     }
     const map = luminanceMap(light, { blur, mean });
-    for (const l of targets) {
-      linkAddedDisplace(l, { map, scale });
-      invalidateRender(l);
-    }
+    set(targets.map(() => ({ map, horizontalScale: scale, verticalScale: scale })));
     this.#raster = undefined;
   }
 

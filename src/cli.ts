@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
-import { parsePlacedSource } from "./placement.ts";
+import { NUMBER, parseItems, parsePlacedSource } from "./placement.ts";
 import type { PsdDocument, Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { walkLayers } from "./psd/selector.ts";
@@ -87,7 +87,15 @@ const OPTIONS = {
 
 const DISPLACE_SYNTAX = `"<layer>=<source layer>[@scale=<n>,blur=<px>]"`;
 const DISPLACE_OPTIONS = /^(scale|blur)=/i;
-const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
+
+/** Splits `<layer>=<value>` at the first `=`: neither side may be empty. */
+function splitAssignment(spec: string, flag: string, syntax: string): [string, string] {
+  const at = spec.indexOf("=");
+  if (at < 1 || at === spec.length - 1) {
+    throw new UsageError(`${flag} takes ${syntax}, got "${spec}"`);
+  }
+  return [spec.slice(0, at), spec.slice(at + 1)];
+}
 
 /**
  * Splits a `--displace` value. The options are the text after the last `@` when it starts with
@@ -99,32 +107,22 @@ function parseDisplace(spec: string): {
   scale?: number;
   blur?: number;
 } {
-  const at = spec.indexOf("=");
-  if (at < 1 || at === spec.length - 1) {
-    throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
-  }
-  const selector = spec.slice(0, at);
-  let source = spec.slice(at + 1);
+  const [selector, value] = splitAssignment(spec, "--displace", DISPLACE_SYNTAX);
+  const at = value.lastIndexOf("@");
+  const suffix = value.slice(at + 1);
+  if (at < 0 || !DISPLACE_OPTIONS.test(suffix)) return { selector, source: value };
+  const fail = (why: string) =>
+    new UsageError(`Invalid --displace options "@${suffix}": ${why}. Expected ${DISPLACE_SYNTAX}`);
+  const items = parseItems(suffix.split(","), ["scale", "blur"], fail);
   const options: { scale?: number; blur?: number } = {};
-  const last = source.lastIndexOf("@");
-  if (last >= 0 && DISPLACE_OPTIONS.test(source.slice(last + 1))) {
-    const fail = (why: string) =>
-      new UsageError(
-        `Invalid --displace options "@${source.slice(last + 1)}": ${why}. Expected ${DISPLACE_SYNTAX}`,
-      );
-    for (const part of source.slice(last + 1).split(",")) {
-      const [key, value, ...extra] = part.trim().split("=");
-      const name = key?.toLowerCase();
-      if ((name !== "scale" && name !== "blur") || value === undefined || extra.length > 0) {
-        throw fail(`unknown part "${part}"`);
-      }
-      if (options[name] !== undefined) throw fail(`"${name}=" is given twice`);
-      if (!NUMBER.test(value)) throw fail(`${name}= takes a number`);
-      if (name === "blur" && Number(value) < 0) throw fail("blur= must be 0 or more");
-      options[name] = Number(value);
-    }
-    source = source.slice(0, last);
+  for (const name of ["scale", "blur"] as const) {
+    const text = items[name];
+    if (text === undefined) continue;
+    if (!NUMBER.test(text)) throw fail(`${name}= takes a number`);
+    options[name] = Number(text);
   }
+  if ((options.blur ?? 0) < 0) throw fail("blur= must be 0 or more");
+  const source = value.slice(0, at);
   if (source === "") throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
   return { selector, source, ...options };
 }
@@ -246,12 +244,9 @@ async function main(argv: string[]): Promise<number> {
     throw new UsageError("--fit must be contain, cover or stretch");
   }
   const replacements = (values.replace ?? []).map((spec) => {
-    const at = spec.indexOf("=");
-    if (at < 1 || at === spec.length - 1) {
-      throw new UsageError(`--replace takes "<layer>=<source>", got "${spec}"`);
-    }
+    const [selector, value] = splitAssignment(spec, "--replace", `"<layer>=<source>"`);
     try {
-      return [spec.slice(0, at), parsePlacedSource(spec.slice(at + 1))] as const;
+      return [selector, parsePlacedSource(value)] as const;
     } catch (error) {
       throw new UsageError(error instanceof Error ? error.message : String(error));
     }

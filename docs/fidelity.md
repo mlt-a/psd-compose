@@ -82,7 +82,7 @@ Reading the figures:
 
 ### Bevel and emboss (`src/composite/bevel.ts`, `src/raster/relief.ts`)
 
-- Rule: the layer's alpha is cut at 0.5 and an exact Euclidean distance to its edge is taken on both sides. A height rises from that distance, `t = clamp(distance / size)`:
+- Rule: the layer's alpha is cut at 0.5 and an exact Euclidean distance to its edge is taken on both sides. A height rises from that distance, `t = clamp((distance - 0.5) / size)` (the edge lies half a pixel from the first pixel on either side):
   - inner bevel: `t` inside, 0 outside;
   - outer bevel: 1 inside, `1 - t` outside;
   - emboss: half of `size` on each side of the edge, 0.5 at the edge;
@@ -93,4 +93,4 @@ Reading the figures:
 - Drawing: highlight then shadow, each in its color, blend mode and opacity, over the layer, under its mask and opacity but not its fill opacity. An inner bevel is multiplied by the layer's alpha, an outer one by its complement. A clipping base draws its bevel over its clipped layers when they blend as a group.
 - Why: Photoshop does not document its bevel. This is a common height-and-light model of one, written from that description.
 - Measure: not measured. No PSD with a bevel was compared with Photoshop's pixels. Every bevel gets an `approximate: bevel and emboss` warning, and a second one names what is ignored: chisel soft, a gloss contour that is not linear, the shape contour, the texture.
-- Residual: unknown. Stroke emboss is not drawn (the stroke is not), with an `unsupported` warning, and neither is the bevel of a group.
+- Residual: unknown. Stroke emboss is not drawn (the stroke is not), with an `unsupported` warning, and neither is the bevel of a group or an adjustment layer.

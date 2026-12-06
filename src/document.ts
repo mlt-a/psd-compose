@@ -10,10 +10,11 @@ import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from ".
 import type { Fit, LoadedSource } from "./image-io.ts";
 import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
-import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
+import type { Layer, PsdDocument, Quad, SmartObjectInfo } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
 import {
   addedDisplace,
+  decodedImage,
   forgetLayerImage,
   linkAddedDisplace,
   linkDecodedImage,
@@ -33,13 +34,16 @@ import { buildReport } from "./report.ts";
 import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
 import { luminanceMap, meanLuminance } from "./raster/luminance.ts";
-import { invalidateContent } from "./smart-object/content.ts";
+import { embroider } from "./raster/embroidery.ts";
+import { contentOf, invalidateContent } from "./smart-object/content.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
 
 /** Texels per document pixel of an SVG placed larger than its content. */
 const SVG_OVERSAMPLE = 2;
 /** Largest side of a drawn SVG: its pyramid holds float RGBA. */
 const MAX_SVG_SIDE = 4096;
+
+const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
 
 /**
  * How many times the content size an SVG is drawn, for its largest placement. Only an enlarged
@@ -49,7 +53,6 @@ const MAX_SVG_SIDE = 4096;
 function svgScale(placed: Layer[], contentWidth: number, contentHeight: number): number {
   const width = Math.round(contentWidth);
   const height = Math.round(contentHeight);
-  const length = (p: Quad[number], q: Quad[number]) => Math.hypot(q[0] - p[0], q[1] - p[1]);
   let ratio = 0;
   for (const l of placed) {
     const [a, b, c, d] = l.smartObject!.quad;
@@ -72,6 +75,13 @@ export interface DisplaceOptions {
   scale?: number;
   /** Deviation, in pixels, of the blur applied to the map (default 2). */
   blur?: number;
+}
+
+export interface EmbroiderOptions {
+  /** Width of a thread in document pixels (default 2). */
+  thread?: number;
+  /** Direction of the threads in degrees, clockwise from the x axis (default 45). */
+  angle?: number;
 }
 
 export interface OpenOptions {
@@ -212,6 +222,56 @@ export class Document {
       const why = unrenderable(l);
       if (why) throw new Error(`Cannot ${action} "${l.selector}": ${why}`);
     }
+  }
+
+  /**
+   * Turns the content of the smart objects a selector designates (see `resolveSelector`) into an
+   * embroidered logo (see `embroider`). The thread is measured in document pixels: it is scaled
+   * to the content by the placement of the first smart object of each source, so layers that
+   * share a source share the stitching. The content is the one in the file, or the last
+   * replacement; the placement (perspective, mesh) and the displacements apply to the result.
+   */
+  embroider(selector: string, { thread = 2, angle = 45 }: EmbroiderOptions = {}): void {
+    if (!Number.isFinite(thread) || thread <= 0 || !Number.isFinite(angle)) {
+      throw new Error("Cannot embroider: thread must be a number above 0 and angle a number");
+    }
+    const first = new Map(
+      resolveSelector(this.psd, selector).map((l) => [l.smartObject!.sourceId, l.smartObject!]),
+    );
+    const affected = smartObjects(this.psd).filter((l) => first.has(l.smartObject!.sourceId));
+    this.#assertRenderable(affected, "embroider");
+    // Embroider every source before linking any: a failure must not leave the document half done.
+    const stitched = [...first].map(([sourceId, smart]) => {
+      const content = this.#contentRaster(smart);
+      const [a, b, c, d] = smart.quad;
+      const side = (length(a, b) + length(b, c) + length(c, d) + length(d, a)) / 4;
+      if (!(side > 0)) throw new Error(`Cannot embroider "${selector}": its placement has no size`);
+      const pixels = ((content.width + content.height) / 2) * (thread / side);
+      return [sourceId, embroider(content, { thread: pixels, angle })] as const;
+    });
+    for (const [sourceId, raster] of stitched) {
+      linkDecodedImage(this.psd, sourceId, raster);
+      invalidateContent(this.psd, sourceId);
+    }
+    for (const l of affected) invalidateRender(l);
+    this.#raster = undefined;
+  }
+
+  /** The content of a smart object as straight RGBA, at its own size. */
+  #contentRaster(smart: SmartObjectInfo): Raster {
+    const decoded = decodedImage(this.psd, smart.sourceId);
+    if (decoded) return decoded;
+    const content = contentOf(this.psd, smart, renderDocument);
+    if ("reason" in content) throw new Error(`Cannot embroider: ${content.reason}`);
+    const { width, height, data: premultiplied } = content.pyramid.levels[0]!;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < data.length; i += 4) {
+      const a = premultiplied[i + 3]!;
+      if (a <= 0) continue;
+      for (let c = 0; c < 3; c++) data[i + c] = (premultiplied[i + c]! / a) * 255;
+      data[i + 3] = a * 255;
+    }
+    return { width, height, data };
   }
 
   /**

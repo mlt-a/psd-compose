@@ -160,6 +160,42 @@ test("--displace reads the options after the last @, and keeps an @ in a layer n
   assert.deepEqual([3, 6, 9, 12].map(red), [false, true, true, false]);
 });
 
+test("--embroider without -o is a usage error, and so are a malformed value and invalid options", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  const missing = run("-i", psd, "--embroider", "Logo");
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--embroider needs -o <file>/);
+  for (const value of [
+    "@thread=2",
+    "Logo@thread=thick",
+    "Logo@thread=0",
+    "Logo@thread=2,thread=3",
+    "Logo@angle=45,extra=1",
+  ]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--embroider", value);
+    assert.equal(status, 2, value);
+    assert.match(stderr, /--embroider/, value);
+  }
+});
+
+test("--embroider reads the options after the last @, and changes the logo drawn", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    smartObjectLayer("Logo@2x", { sourceId: guid(1) }),
+  ]);
+  const render = async (...embroider: string[]) => {
+    const out = await outPath();
+    const result = run("-i", psd, "-o", out, "--replace", "Logo@2x=#ff0000", ...embroider);
+    assert.equal(result.status, 0, result.stderr);
+    return sharp(out).raw().toBuffer();
+  };
+  const flat = await render();
+  const stitched = await render("--embroider", "Logo@2x@thread=1,angle=0");
+  assert.notDeepEqual(stitched, flat);
+  assert.deepEqual(await render("--embroider", "Logo@2x@thread=1,angle=0"), stitched);
+});
+
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {
   const psd = await fixture();
   for (const option of [["--stored-pixels"], ["--displacement-map", "map.png"]]) {

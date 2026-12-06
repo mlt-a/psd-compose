@@ -6,13 +6,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
+import { embroider } from "../src/raster/embroidery.ts";
 import { parsePlacedSource } from "../src/placement.ts";
 import { SelectorError } from "../src/psd/selector.ts";
 import { decodedImage } from "../src/psd/pixels.ts";
 import {
   fillLayer,
   guid,
+  linkedFile,
   pixel,
+  rasterFrom,
   solidLayer,
   stepLayer,
   texturedLayer,
@@ -758,4 +761,49 @@ test("displace is refused when stored pixels are drawn", async () => {
   ]);
   const doc = await Document.open(path, { storedPixels: true });
   assert.throws(() => doc.displace("Logo", "Background"), /stored pixels/);
+});
+
+test("embroider scales the thread from document pixels to content pixels by the size of the placement", async () => {
+  // The content is 40x40 and shown in 20x20: a thread of 2 document pixels is 4 content pixels.
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 24, 24])]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  doc.embroider("Logo", { thread: 2, angle: 30 });
+  const red = rasterFrom(40, 40, () => [255, 0, 0, 255]);
+  assert.deepEqual(decodedImage(doc.psd, guid(1)), embroider(red, { thread: 4, angle: 30 }));
+});
+
+test("embroider keeps the shape the placement draws, and a later replacement starts again", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  const flat = doc.render().data.slice();
+  doc.embroider("Logo");
+  assert.notDeepEqual(doc.render().data, flat);
+  assert.deepEqual(pixel(doc.render(), 60, 60), WHITE);
+  await doc.replaceSmartObject("Logo", "#ff0000");
+  assert.deepEqual(doc.render().data, flat);
+});
+
+test("embroider reads the content of an embedded PSD", async () => {
+  const inner = await writeFixture([solidLayer("Inner", [200, 100, 50, 255])]);
+  const path = await writeFixture(
+    [placed("Outer", guid(2), [4, 4, 44, 44])],
+    [{ ...linkedFile(guid(2), "inner.psd"), type: "psd", data: await readFile(inner) }],
+  );
+  const doc = await Document.open(path);
+  doc.embroider("Outer", { thread: 1 });
+  const stitched = decodedImage(doc.psd, guid(2))!;
+  assert.deepEqual([stitched.width, stitched.height], [64, 64]);
+  assert.equal(pixel(stitched, 32, 32)[3], 255);
+});
+
+test("embroider refuses a layer that is not a smart object, a bad option and stored pixels", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  assert.throws(() => doc.embroider("Background"), /No smart object matches "Background"/);
+  assert.throws(() => doc.embroider("Logo", { thread: 0 }), /thread must be a number above 0/);
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    placed("Logo", guid(1), [4, 4, 44, 44]),
+  ]);
+  const stored = await Document.open(path, { storedPixels: true });
+  assert.throws(() => stored.embroider("Logo"), /stored pixels/);
 });

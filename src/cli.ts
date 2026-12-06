@@ -19,12 +19,18 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --replace "<layer>=<source>"
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
+      --embroider "<layer>[@thread=<px>,angle=<deg>]"
+                           Turn a smart object's content into an embroidered logo: rows of
+                           stitches, a domed shape and a short shadow to the lower right.
+                           thread is the width of a thread in document px (default: 2), angle
+                           the direction of the threads in degrees (default: 45). Repeatable,
+                           applied after --replace and before --displace
       --displace "<layer>=<source layer>[@scale=<n>,blur=<px>]"
                            Displace a smart object by the luminance of another layer, drawn
                            alone (hidden or not): bright pixels pull the content one way, dark
                            ones the other, around the mean under the smart object. scale is in
                            percent, 100 moves up to 128 px (default: 10); blur is a deviation
-                           in px (default: 2). Repeatable, applied after --replace
+                           in px (default: 2). Repeatable, applied after --embroider
       --match-color        Adjust each --replace with a #rrggbb color until the layer composes
                            to that color (its mean color under the layer's coverage), whatever
                            its blend mode: up to 6 renders per color
@@ -71,6 +77,7 @@ const OPTIONS = {
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
   "hide-covers": { type: "boolean" },
+  embroider: { type: "string", multiple: true },
   displace: { type: "string", multiple: true },
   "match-color": { type: "boolean" },
   fit: { type: "string" },
@@ -86,7 +93,7 @@ const OPTIONS = {
 } as const;
 
 const DISPLACE_SYNTAX = `"<layer>=<source layer>[@scale=<n>,blur=<px>]"`;
-const DISPLACE_OPTIONS = /^(scale|blur)=/i;
+const EMBROIDER_SYNTAX = `"<layer>[@thread=<px>,angle=<deg>]"`;
 
 /** Splits `<layer>=<value>` at the first `=`: neither side may be empty. */
 function splitAssignment(spec: string, flag: string, syntax: string): [string, string] {
@@ -98,9 +105,34 @@ function splitAssignment(spec: string, flag: string, syntax: string): [string, s
 }
 
 /**
- * Splits a `--displace` value. The options are the text after the last `@` when it starts with
- * `scale=` or `blur=`: a layer name may hold an `@`.
+ * Splits the options off a value: the text after the last `@` when it starts with one of `keys`
+ * and `=` (a layer name may hold an `@`), read as numbers. `fail` builds the error.
  */
+function splitOptions<K extends string>(
+  value: string,
+  keys: readonly K[],
+  flag: string,
+  syntax: string,
+): { head: string; options: Partial<Record<K, number>>; fail: (why: string) => UsageError } {
+  const at = value.lastIndexOf("@");
+  const suffix = value.slice(at + 1);
+  const fail = (why: string) =>
+    new UsageError(`Invalid ${flag} options "@${suffix}": ${why}. Expected ${syntax}`);
+  const options: Partial<Record<K, number>> = {};
+  if (at < 0 || !new RegExp(`^(${keys.join("|")})=`, "i").test(suffix)) {
+    return { head: value, options, fail };
+  }
+  const items = parseItems(suffix.split(","), keys, fail);
+  for (const name of keys) {
+    const text = items[name];
+    if (text === undefined) continue;
+    if (!NUMBER.test(text)) throw fail(`${name}= takes a number`);
+    options[name] = Number(text);
+  }
+  return { head: value.slice(0, at), options, fail };
+}
+
+/** Splits a `--displace` value. */
 function parseDisplace(spec: string): {
   selector: string;
   source: string;
@@ -108,23 +140,28 @@ function parseDisplace(spec: string): {
   blur?: number;
 } {
   const [selector, value] = splitAssignment(spec, "--displace", DISPLACE_SYNTAX);
-  const at = value.lastIndexOf("@");
-  const suffix = value.slice(at + 1);
-  if (at < 0 || !DISPLACE_OPTIONS.test(suffix)) return { selector, source: value };
-  const fail = (why: string) =>
-    new UsageError(`Invalid --displace options "@${suffix}": ${why}. Expected ${DISPLACE_SYNTAX}`);
-  const items = parseItems(suffix.split(","), ["scale", "blur"], fail);
-  const options: { scale?: number; blur?: number } = {};
-  for (const name of ["scale", "blur"] as const) {
-    const text = items[name];
-    if (text === undefined) continue;
-    if (!NUMBER.test(text)) throw fail(`${name}= takes a number`);
-    options[name] = Number(text);
-  }
+  const { head, options, fail } = splitOptions(
+    value,
+    ["scale", "blur"],
+    "--displace",
+    DISPLACE_SYNTAX,
+  );
   if ((options.blur ?? 0) < 0) throw fail("blur= must be 0 or more");
-  const source = value.slice(0, at);
-  if (source === "") throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
-  return { selector, source, ...options };
+  if (head === "") throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
+  return { selector, source: head, ...options };
+}
+
+/** Splits a `--embroider` value. */
+function parseEmbroider(spec: string): { selector: string; thread?: number; angle?: number } {
+  const { head, options, fail } = splitOptions(
+    spec,
+    ["thread", "angle"],
+    "--embroider",
+    EMBROIDER_SYNTAX,
+  );
+  if (head === "") throw new UsageError(`--embroider takes ${EMBROIDER_SYNTAX}, got "${spec}"`);
+  if (options.thread !== undefined && !(options.thread > 0)) throw fail("thread= must be above 0");
+  return { selector: head, ...options };
 }
 
 function json(value: unknown): string {
@@ -187,6 +224,7 @@ async function main(argv: string[]): Promise<number> {
   if (!render) {
     const needsOutput = [
       values.replace && "--replace",
+      values.embroider && "--embroider",
       values.displace && "--displace",
       values.hide && "--hide",
       values["hide-covers"] && "--hide-covers",
@@ -256,6 +294,7 @@ async function main(argv: string[]): Promise<number> {
       "--fit cannot be combined with a placement (@x,y,w=...): the placed logo keeps its own ratio",
     );
   }
+  const embroideries = (values.embroider ?? []).map(parseEmbroider);
   const displacements = (values.displace ?? []).map(parseDisplace);
   const colors = replacements
     .map(([selector, { source }]) => [selector, source] as const)
@@ -274,6 +313,7 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replace(selector, source, { fit, placement });
   }
+  for (const { selector, ...options } of embroideries) doc.embroider(selector, options);
   for (const { selector, source, ...options } of displacements)
     doc.displace(selector, source, options);
   const matches: string[] = [];

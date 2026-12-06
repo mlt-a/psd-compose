@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
@@ -119,4 +120,41 @@ test("a closed document can no longer be used", async () => {
   assert.notEqual(closed.isError, true);
   const again = await client.callTool({ name: "close_document", arguments: { document: "doc1" } });
   assert.equal(again.isError, true);
+});
+
+test("set_layer_visibility hides a layer in the preview and the report", async () => {
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    solidLayer("Block", [10, 20, 30, 255], { rect: [0, 0, 64, 64] }),
+  ]);
+  const client = await connect();
+  await client.callTool({ name: "open_document", arguments: { path } });
+  const hidden = parts(
+    await client.callTool({
+      name: "set_layer_visibility",
+      arguments: { document: "doc1", layer: "Block", visible: false },
+    }),
+  );
+  const { data, info } = await sharp(Buffer.from(hidden.image!.data!, "base64"))
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  assert.deepEqual([...data.subarray(0, 3)], [255, 255, 255]);
+  assert.equal(info.channels >= 3, true);
+  assert.equal(JSON.stringify(hidden.report.layers).includes('"visible":false'), true);
+});
+
+test("export_image writes the render at the requested width and format", async () => {
+  const path = await writeFixture([solidLayer("Background", WHITE)]);
+  const client = await connect();
+  await client.callTool({ name: "open_document", arguments: { path } });
+  const out = join(dirname(path), "out.jpg");
+  const exported = parts(
+    await client.callTool({
+      name: "export_image",
+      arguments: { document: "doc1", path: out, format: "jpeg", width: 32 },
+    }),
+  );
+  assert.ok(exported.report.file);
+  const meta = await sharp(out).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ["jpeg", 32, 32]);
 });

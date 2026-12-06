@@ -66,7 +66,7 @@ claude mcp add calque -- node /path/to/calque/dist/cli.js mcp
 | `open_document`          | Opens a PSD. Returns an `id`, the report and a preview.                       |
 | `replace_smart_object`   | Replaces a smart object with `svg` (text) or `source` (path or `#rrggbb`).    |
 | `set_layer_visibility`   | Shows or hides any layer or group (for example a covering layer).            |
-| `export_image`           | Writes the render to a PNG or JPEG file, optionally resized.                 |
+| `export_image`           | Writes the render to a PNG or JPEG file, optionally resized. Refuses a `.psd` path. |
 | `close_document`         | Frees a document.                                                            |
 
 Every tool but `close_document` returns the JSON report and a PNG preview of at most 1024 px on its longest side. Documents live in memory for the session. The PSD file is never modified.
@@ -99,7 +99,7 @@ Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | Pixel layers, groups (pass-through and isolated), opacity, fill opacity     | Supported                                                           |
 | Blend modes (all separable and non-separable modes)                         | Supported. Dissolve is drawn as normal, with a warning              |
-| Pixel masks (default color, density, feather), clipping                     | Supported                                                           |
+| Pixel masks (default color, density, feather), clipping                     | Supported. Feather is approximated, with a warning                  |
 | Vector masks                                                                | Supported. Some path cases are approximated, with a warning         |
 | Solid color fills, curves, vibrance                                         | Supported. Vibrance is an approximation of Photoshop's, not exact   |
 | Pattern overlay                                                             | Supported. Scale and angle are approximated, with a warning         |

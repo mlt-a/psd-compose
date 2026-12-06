@@ -39,6 +39,6 @@ export function coverWarning(doc: PsdDocument): Warning | undefined {
     "notice",
     "covering layer",
     layer,
-    `it hides the document: set it hidden: id:${layer.id}`,
+    `it hides the document: hide it with id:${layer.id}`,
   );
 }

@@ -108,7 +108,7 @@ test("hiding a covering layer renders the mock-up and drops the warning", async 
   const cover = doc.report().warnings.find((w) => w.code === "cover");
   assert.match(
     cover?.message ?? "",
-    /covering layer on "Delete this layer" \(.*set it hidden: id:\d+\)/,
+    /covering layer on "Delete this layer" \(.*hide it with id:\d+\)/,
   );
   assert.equal(cover?.layerId, doc.report().layers[0]?.id);
   doc.setVisible("Delete this layer", false);
@@ -135,6 +135,12 @@ test("a JPEG export is resized to the requested width", async () => {
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8]);
   const { default: sharp } = await import("sharp");
   assert.equal((await sharp(bytes).metadata()).width, 32);
+});
+
+test("an export never overwrites a PSD", async () => {
+  const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
+  const path = join(await mkdtemp(join(tmpdir(), "calque-")), "mockup.psd");
+  await assert.rejects(doc.export(path), /refusing to write an image over a PSD/);
 });
 
 test("a replacement drops the source warnings of the previous one", async () => {

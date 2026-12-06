@@ -1,21 +1,28 @@
-import type { CurvesAdjustmentChannel } from "ag-psd";
+import type { AdjustmentLayer, CurvesAdjustmentChannel } from "ag-psd";
 import { adjustmentData } from "../psd/pixels.ts";
 import type { Layer } from "../psd/model.ts";
 
 /** Adjusts the colors of `row[xa..xb)` (straight RGBA floats) in place. Alpha is untouched. */
 export type RowAdjustment = (row: Float32Array, xa: number, xb: number) => void;
 
+type AdjustmentOfType<T extends AdjustmentLayer["type"]> = Extract<AdjustmentLayer, { type: T }>;
+
 /** Adjustments the compositor draws. Vibrance is not documented: it is approximated. */
-export const RENDERED_ADJUSTMENTS: Record<string, "exact" | "approximate"> = {
-  curves: "exact",
-  vibrance: "approximate",
+export const ADJUSTMENTS: {
+  [T in "curves" | "vibrance"]: {
+    level: "exact" | "approximate";
+    build: (data: AdjustmentOfType<T>) => RowAdjustment;
+  };
+} = {
+  curves: { level: "exact", build: (d) => curves(d.channels, d.values) },
+  vibrance: { level: "approximate", build: (d) => vibrance(d.vibrance ?? 0, d.saturation ?? 0) },
 };
 
 /** `undefined` when the layer is not an adjustment layer the compositor knows. */
 export function adjustmentOf(layer: Layer): RowAdjustment | undefined {
   const data = adjustmentData(layer);
-  if (data?.type === "curves") return curves(data.channels, data.values);
-  if (data?.type === "vibrance") return vibrance(data.vibrance ?? 0, data.saturation ?? 0);
+  if (data?.type === "curves") return ADJUSTMENTS.curves.build(data);
+  if (data?.type === "vibrance") return ADJUSTMENTS.vibrance.build(data);
   return undefined;
 }
 

@@ -112,6 +112,8 @@ export class Document {
     path: string,
     { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width }: ExportOptions = {},
   ): Promise<ExportedFile> {
+    // sharp writes an image to any extension: a PSD path would be overwritten with a PNG.
+    if (/\.ps[bd]$/i.test(path)) throw new Error(`refusing to write an image over a PSD: ${path}`);
     await writeImage(path, this.render(), { format, width });
     const outWidth = width ?? this.psd.width;
     const height = Math.round((this.psd.height * outWidth) / this.psd.width);

@@ -5,7 +5,7 @@ import type { Color, Layer as AgLayer, LayerEffectsInfo, PlacedLayer } from "ag-
 import "./ag-runtime.ts";
 import { decodeImage, sniffFormat } from "../image-io.ts";
 import type { Raster } from "../raster/buffer.ts";
-import { RENDERED_ADJUSTMENTS } from "../composite/adjust.ts";
+import { ADJUSTMENTS } from "../composite/adjust.ts";
 import { RENDERED_BLEND_MODES } from "../composite/blend.ts";
 import { RENDERED_EFFECTS } from "../composite/effects.ts";
 import { NO_DISPLACEMENT_MAP } from "../smart-object/filters.ts";
@@ -264,10 +264,9 @@ function normalizeLayer(ag: AgLayer, warnings: Warning[], newId: () => number): 
     warn(warnings, "fill", "unsupported", `${fill.type} fill`, at);
   }
   const adjustment = ag.adjustment?.type;
-  if (adjustment) {
-    const rendered = RENDERED_ADJUSTMENTS[adjustment];
-    const level = rendered === "approximate" ? "approximate" : "unsupported";
-    if (rendered !== "exact") warn(warnings, "adjustment", level, `${adjustment} adjustment`, at);
+  const rendered = adjustment && ADJUSTMENTS[adjustment as keyof typeof ADJUSTMENTS]?.level;
+  if (adjustment && rendered !== "exact") {
+    warn(warnings, "adjustment", rendered ?? "unsupported", `${adjustment} adjustment`, at);
   }
   const smartObject = ag.placedLayer && smartObjectOf(ag.placedLayer);
   const children = ag.children && normalize(ag.children, warnings, newId);

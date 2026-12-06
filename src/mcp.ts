@@ -84,9 +84,12 @@ export function createServer(): McpServer {
     },
     guarded(async ({ path }) => {
       const doc = await Document.open(path);
-      const id = `doc${++counter}`;
+      const id = `doc${counter + 1}`;
+      // Registered once the answer is built: an id the agent never received would leak the document.
+      const result = await answer(id, doc);
+      counter++;
       documents.set(id, doc);
-      return answer(id, doc);
+      return result;
     }),
   );
 
@@ -122,6 +125,7 @@ export function createServer(): McpServer {
           .optional()
           .describe("contain (default) keeps the ratio; cover fills and crops; stretch distorts."),
       }),
+      annotations: { destructiveHint: false },
     },
     guarded(async ({ document, layer, svg, source, fit }) => {
       if ((svg === undefined) === (source === undefined)) {
@@ -152,6 +156,7 @@ export function createServer(): McpServer {
         layer: z.string().describe("Selector of the layer: a name, name#n or id:<n>."),
         visible: z.boolean().describe("true to show the layer, false to hide it."),
       }),
+      annotations: { destructiveHint: false, idempotentHint: true },
     },
     guarded(async ({ document, layer, visible }) => {
       const doc = find(document);
@@ -167,13 +172,17 @@ export function createServer(): McpServer {
       description: [
         "Write the current render of the document to an image file and return the report and",
         "the preview. Call it when the preview looks right.",
-        "The file is a PNG, or a JPEG (transparency flattened onto white). `width` resizes the",
-        "image and keeps its ratio; omit it for the full size of the document.",
+        "The file is a PNG, or a JPEG (transparency flattened onto white). Without `format`, a",
+        ".jpg or .jpeg path gives a JPEG and any other path a PNG. `width` resizes the image and",
+        "keeps its ratio; omit it for the full size of the document. A .psd path is refused.",
       ].join("\n"),
       inputSchema: z.object({
         document: documentId,
         path: z.string().describe("Path of the file to write. Existing files are overwritten."),
-        format: z.enum(["png", "jpeg"]).optional().describe("png (default) or jpeg."),
+        format: z
+          .enum(["png", "jpeg"])
+          .optional()
+          .describe("png or jpeg. Default: from the extension of `path`."),
         width: z.number().int().positive().optional().describe("Width in pixels of the file."),
       }),
     },

@@ -79,7 +79,7 @@ export async function writeFixture(
   linkedFiles: LinkedFile[] = [],
   size = SIZE,
 ): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "calque-"));
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
   const path = join(dir, "fixture.psd");
   const bytes = writePsdUint8Array({
     width: size,

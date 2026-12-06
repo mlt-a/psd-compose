@@ -1,4 +1,4 @@
-# calque
+# psd-compose
 
 Headless PSD editor for agents. Replace a smart object in a mock-up with an SVG logo, get a realistic image back, with measures that tell you how far to trust it.
 
@@ -17,19 +17,19 @@ pnpm build
 node dist/cli.js -i mockup.psd
 ```
 
-Requires Node 22.18 or later. Once published, the command is `calque`.
+Requires Node 22.18 or later. Once published: `npm install -g @mlt-a/psd-compose`, then run `psd-compose`.
 
 ## Usage
 
 One command, no subcommand. Like `ffmpeg`, the options choose what happens.
 
 ```sh
-calque -i mockup.psd                      # describe the file
-calque -i mockup.psd -o out.png --replace "Design=logo.svg" --width 2000
-calque -i mockup.psd --verify             # compare with the preview stored in the file
+psd-compose -i mockup.psd                      # describe the file
+psd-compose -i mockup.psd -o out.png --replace "Design=logo.svg" --width 2000
+psd-compose -i mockup.psd --verify             # compare with the preview stored in the file
 ```
 
-### Describe: `calque -i <psd> [--json]`
+### Describe: `psd-compose -i <psd> [--json]`
 
 Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its [selector](#selectors), placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
 
@@ -47,12 +47,12 @@ A name shared by several layers is an error that lists them, with one exception.
 
 `--replace` looks for a smart object first, then a fill layer. A name shared by both goes to the smart object: use `id:<n>` for the fill layer. An unknown selector lists the smart objects and the fill layers.
 
-### Render: `calque -i <psd> -o <file> [options]`
+### Render: `psd-compose -i <psd> -o <file> [options]`
 
 Composes the document and writes a PNG (or a JPEG for a `.jpg` path, quality 92, no chroma subsampling so that fine dark lines stay sharp). Without `--json`, it prints `wrote out.png (1600x1200)` and the warnings. With `--json`, it prints the report, with `file`.
 
 ```sh
-calque -i mockup.psd -o out.png \
+psd-compose -i mockup.psd -o out.png \
   --hide "Delete this layer" \
   --replace "Design=logo.svg" --fit contain --width 2000
 ```
@@ -72,7 +72,7 @@ Many mock-ups carry an opaque instruction layer on top ("Delete this layer"). Th
 
 `--replace`, `--hide`, `--hide-covers`, `--fit` and `--width` without `-o` are usage errors: they would do nothing. With `--verify` they are usage errors too: it compares against the stored preview.
 
-### Verify: `calque -i <psd> --verify [--json]`
+### Verify: `psd-compose -i <psd> --verify [--json]`
 
 Measures how close the render is to what Photoshop stored in the file, and ends with a verdict: whether the document reaches 40 dB and how many smart objects reach 33 dB. See [Fidelity](#fidelity). With `--json`, each smart object and the document carry `passed` (`null` when nothing was compared) and PSNR values are capped at 100 (identical). `--verify` and `-o` cannot be combined. `--stored-pixels` and `--displacement-map` apply here too.
 
@@ -86,10 +86,10 @@ Measures how close the render is to what Photoshop stored in the file, and ends 
 
 Read the JSON on stdout, then open the PNG. The cycle:
 
-1. Describe the file: `calque -i mockup.psd --json`.
+1. Describe the file: `psd-compose -i mockup.psd --json`.
 2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
 3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: add `--hide-covers`.
-4. Render: `calque -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. One `--replace` covers every visible copy (see [Selectors](#selectors)).
+4. Render: `psd-compose -i mockup.psd --hide-covers --replace "Design=logo.svg" -o out.png --json`. One `--replace` covers every visible copy (see [Selectors](#selectors)).
 5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"`.
 6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 
@@ -110,14 +110,14 @@ To set the position, a background color or several logos on one face, draw a wra
 ```
 
 ```sh
-calque -i mockup.psd -o out.png --replace "Design=wrapper.svg"
+psd-compose -i mockup.psd -o out.png --replace "Design=wrapper.svg"
 ```
 
 The wrapper already has the right ratio: use the default `--fit` or `--fit stretch`.
 
 ## The report
 
-`calque -i <psd> --json` and the render (`-o`, which adds `file`) return the same report:
+`psd-compose -i <psd> --json` and the render (`-o`, which adds `file`) return the same report:
 
 | Key            | Content                                                                                              |
 | -------------- | ---------------------------------------------------------------------------------------------------- |
@@ -178,18 +178,18 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `source`       | What a replacement source loses, for example SVG text                         |
 | `cover`        | A top layer that hides the document (notice). `layerId` names it              |
 
-`calque --verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
+`psd-compose --verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
 
 Colors are blended in the encoded sRGB space, as Photoshop does, in 8 bits. Fonts: SVG text is not drawn (system fonts are off so that a render does not depend on the machine): convert text to paths.
 
 ## Fidelity
 
-There is no Photoshop here, but every PSD already holds Photoshop's own result. `calque --verify` uses it as an oracle:
+There is no Photoshop here, but every PSD already holds Photoshop's own result. `psd-compose --verify` uses it as an oracle:
 
-- **Layer oracle**: the pixels Photoshop stored for a smart object are its rendering of the content. calque recomputes the layer from the content and compares.
-- **Document oracle**: the flattened preview stored in the file is Photoshop's composite. calque recomposes the layers and compares.
+- **Layer oracle**: the pixels Photoshop stored for a smart object are its rendering of the content. psd-compose recomputes the layer from the content and compares.
+- **Document oracle**: the flattened preview stored in the file is Photoshop's composite. psd-compose recomposes the layers and compares.
 
-The measure is a PSNR in dB, with the maximum error beside it. The headline figure is taken at 1/4 resolution (a 4x4 average on both sides) and, for layers, over what is visible once the layer and group masks apply. Why: Photoshop's resampler places pixels with a sub-pixel phase that calque does not copy. A quarter pixel of phase costs about 11 dB at full resolution, which says nothing about the placement. At 1/4, a quad that is off by 2 px falls to about 30 dB and a sub-pixel phase difference stays above 33 dB. So 33 dB at 1/4 means "placed where Photoshop placed it", not "identical pixels". The raw PSNR is kept in the output for those who want it.
+The measure is a PSNR in dB, with the maximum error beside it. The headline figure is taken at 1/4 resolution (a 4x4 average on both sides) and, for layers, over what is visible once the layer and group masks apply. Why: Photoshop's resampler places pixels with a sub-pixel phase that psd-compose does not copy. A quarter pixel of phase costs about 11 dB at full resolution, which says nothing about the placement. At 1/4, a quad that is off by 2 px falls to about 30 dB and a sub-pixel phase difference stays above 33 dB. So 33 dB at 1/4 means "placed where Photoshop placed it", not "identical pixels". The raw PSNR is kept in the output for those who want it.
 
 Every constant tuned against these measures, with the figure it reached and what stays unexplained, is in [docs/fidelity.md](docs/fidelity.md). The mesh warp semantics (control points in content space, bicubic Bezier patches, a homography onto the placement quad) follow the warp notes of Patchy (MIT), which were validated against Photoshop.
 
@@ -206,10 +206,10 @@ pnpm check
 
 Tests build synthetic PSD files in a temporary directory. No PSD file is committed.
 
-To run `--verify` on a folder of PSD files you own, set `CALQUE_CORPUS`:
+To run `--verify` on a folder of PSD files you own, set `PSD_COMPOSE_CORPUS`:
 
 ```sh
-CALQUE_CORPUS=/path/to/psd-folder pnpm corpus
+PSD_COMPOSE_CORPUS=/path/to/psd-folder pnpm corpus
 ```
 
 ## License

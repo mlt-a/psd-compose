@@ -1,6 +1,6 @@
 # Fidelity rules and their measurements
 
-Photoshop is closed and calque has no copy of it. Every constant below was set against the pixels Photoshop stored in real mock-ups (see [Fidelity](../README.md#fidelity) for the oracles). The corpus is 40 free mock-ups that are not in this repository, so the figures can be checked only on files you own: run `CALQUE_CORPUS=/path/to/psd-folder pnpm corpus`.
+Photoshop is closed and psd-compose has no copy of it. Every constant below was set against the pixels Photoshop stored in real mock-ups (see [Fidelity](../README.md#fidelity) for the oracles). The corpus is 40 free mock-ups that are not in this repository, so the figures can be checked only on files you own: run `PSD_COMPOSE_CORPUS=/path/to/psd-folder pnpm corpus`.
 
 Reading the figures:
 
@@ -15,7 +15,7 @@ Reading the figures:
 - Rule: the mip level of a triangle is `log2(texels per pixel) - 0.5`, never below 0.
 - Why: a plain trilinear level is blurrier than Photoshop's reduction. The bias sharpens it.
 - Measure: -0.5 gave the best match to the stored pixels over the corpus. The dB gain against a bias of 0 was not recorded.
-- Residual: none identified. Photoshop's resampler has a sub-pixel phase that calque does not copy, which is why the oracle works at 1/4.
+- Residual: none identified. Photoshop's resampler has a sub-pixel phase that psd-compose does not copy, which is why the oracle works at 1/4.
 
 ### Lattice steps (`PERSPECTIVE_DIVISIONS` and `WARP_DIVISIONS`, `src/smart-object/render.ts`)
 
@@ -27,7 +27,7 @@ Reading the figures:
 ### Corner order and mesh semantics
 
 - Rule: the mesh points are in content space, on a (4+3n) by (4+3m) grid of bicubic Bezier patches with shared edges. A homography sends the hull of the control points to the `nonAffineTransform` quad, in the order top left, top right, bottom right, bottom left.
-- Source: the semantics come from the warp notes of Patchy (MIT), validated there against Photoshop. calque takes that order and the oracle confirmed it. The order PhotoshopAPI describes was not needed.
+- Source: the semantics come from the warp notes of Patchy (MIT), validated there against Photoshop. psd-compose takes that order and the oracle confirmed it. The order PhotoshopAPI describes was not needed.
 
 ### Cylinder warp
 
@@ -42,7 +42,7 @@ Reading the figures:
   - pure projection with no cage: about 12.5 dB (29 px of vertical gap);
   - a single Bezier patch: 16.0 to 17.6 dB.
 - Residual: 1 to 2 px on every cylinder. These 8 layers and the mesh layer above are the only ones `pnpm corpus` lists below the bar.
-- Not done, on purpose: patches adjacent across the width, a patch of zero width at each edge, and content laid behind the silhouette. These are among the elements that claims 1, 10 and 19 require together of Adobe patent US 12307626 B2 (granted 20 May 2025), which describe wrapping an image on a cylinder with "a set of adjacent warping patches" that include a zero-width patch at each side edge. The lattice determines a silhouette, but has none of these three. Do not close the residual by rebuilding those patches. This is a description of what calque does, not legal advice.
+- Not done, on purpose: patches adjacent across the width, a patch of zero width at each edge, and content laid behind the silhouette. These are among the elements that claims 1, 10 and 19 require together of Adobe patent US 12307626 B2 (granted 20 May 2025), which describe wrapping an image on a cylinder with "a set of adjacent warping patches" that include a zero-width patch at each side edge. The lattice determines a silhouette, but has none of these three. Do not close the residual by rebuilding those patches. This is a description of what psd-compose does, not legal advice.
 
 ## Smart filters
 

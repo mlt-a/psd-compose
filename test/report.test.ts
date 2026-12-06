@@ -52,7 +52,7 @@ async function cliJson(...args: string[]) {
 
 test("describing and rendering report the same keys", async () => {
   const path = await fixture();
-  const out = join(await mkdtemp(join(tmpdir(), "calque-")), "out.png");
+  const out = join(await mkdtemp(join(tmpdir(), "psd-compose-")), "out.png");
   const inspected = await cliJson("-i", path, "--json");
   const rendered = await cliJson("-i", path, "-o", out, "--json");
 
@@ -98,7 +98,7 @@ test("layers that share a source list each other, and a refusal on one blocks bo
 
 test("export infers the format from the extension and reports the file", async () => {
   const doc = await Document.open(await fixture());
-  const dir = await mkdtemp(join(tmpdir(), "calque-"));
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
   assert.deepEqual(await doc.export(join(dir, "a.jpg"), { width: 32 }), {
     path: join(dir, "a.jpg"),
     format: "jpeg",

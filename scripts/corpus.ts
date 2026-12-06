@@ -1,4 +1,4 @@
-// Runs the document and layer oracles (`calque --verify`) on every PSD under $CALQUE_CORPUS and
+// Runs the document and layer oracles (`psd-compose --verify`) on every PSD under $PSD_COMPOSE_CORPUS and
 // prints a markdown table, then a summary of the layer oracle by placement. An optional argument
 // keeps only the files whose path contains it.
 // The corpus is real-world PSD files that are never committed.
@@ -16,9 +16,9 @@ import {
 } from "../src/verify.ts";
 import type { LayerVerification } from "../src/verify.ts";
 
-const root = process.env.CALQUE_CORPUS;
+const root = process.env.PSD_COMPOSE_CORPUS;
 if (!root) {
-  console.log("CALQUE_CORPUS is not set: skipping the corpus run.");
+  console.log("PSD_COMPOSE_CORPUS is not set: skipping the corpus run.");
   process.exit(0);
 }
 

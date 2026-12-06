@@ -18,7 +18,7 @@ import {
 const CLI = join(import.meta.dirname, "../src/cli.ts");
 const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8"));
 
-function calque(...args: string[]) {
+function run(...args: string[]) {
   const { status, stdout, stderr } = spawnSync(process.execPath, [CLI, ...args], {
     encoding: "utf8",
   });
@@ -30,12 +30,12 @@ async function fixture(): Promise<string> {
 }
 
 async function outPath(): Promise<string> {
-  return join(await mkdtemp(join(tmpdir(), "calque-")), "out.png");
+  return join(await mkdtemp(join(tmpdir(), "psd-compose-")), "out.png");
 }
 
 test("without -o, --json reports the file and writes nothing", async () => {
   const psd = await fixture();
-  const { status, stdout } = calque("-i", psd, "--json");
+  const { status, stdout } = run("-i", psd, "--json");
   assert.equal(status, 0);
   const report = JSON.parse(stdout);
   assert.equal(report.file, undefined);
@@ -44,7 +44,7 @@ test("without -o, --json reports the file and writes nothing", async () => {
 
 test("with -o, the image is written and the report carries file", async () => {
   const out = await outPath();
-  const { status, stdout } = calque("-i", await fixture(), "-o", out, "--json");
+  const { status, stdout } = run("-i", await fixture(), "-o", out, "--json");
   assert.equal(status, 0);
   assert.ok(existsSync(out));
   assert.deepEqual(JSON.parse(stdout).file, { path: out, format: "png", width: 64, height: 64 });
@@ -52,7 +52,7 @@ test("with -o, the image is written and the report carries file", async () => {
 
 test("with -o and no --json, one line names the file and its size", async () => {
   const out = await outPath();
-  const { status, stdout } = calque("-i", await fixture(), "-o", out);
+  const { status, stdout } = run("-i", await fixture(), "-o", out);
   assert.equal(status, 0);
   assert.ok(stdout.startsWith(`wrote ${out} (64x64)\n`));
 });
@@ -65,7 +65,7 @@ test("--replace, --hide and --width without -o are usage errors", async () => {
     ["--hide-covers"],
     ["--width", "32"],
   ]) {
-    const { status, stderr } = calque("-i", psd, ...option);
+    const { status, stderr } = run("-i", psd, ...option);
     assert.equal(status, 2, option.join(" "));
     assert.match(stderr, /needs -o/);
   }
@@ -80,7 +80,7 @@ test("--hide, --replace, --fit and --width with --verify get a dedicated usage e
     ["--fit", "cover"],
     ["--width", "32"],
   ]) {
-    const { status, stderr } = calque("-i", psd, "--verify", ...option);
+    const { status, stderr } = run("-i", psd, "--verify", ...option);
     assert.equal(status, 2, option.join(" "));
     assert.match(stderr, /cannot be combined with --verify/);
     assert.doesNotMatch(stderr, /needs -o/);
@@ -93,12 +93,12 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
     pixelLayer("Delete this layer"),
   ]);
   const out = await outPath();
-  const plain = calque("-i", psd, "-o", out, "--json");
+  const plain = run("-i", psd, "-o", out, "--json");
   const before = JSON.parse(plain.stdout);
   assert.ok(before.warnings.some((w: { code: string }) => w.code === "cover"));
   assert.equal(before.layers[0].visible, true);
 
-  const { status, stdout } = calque("-i", psd, "-o", out, "--hide-covers", "--json");
+  const { status, stdout } = run("-i", psd, "-o", out, "--hide-covers", "--json");
   assert.equal(status, 0);
   const after = JSON.parse(stdout);
   assert.ok(!after.warnings.some((w: { code: string }) => w.code === "cover"));
@@ -108,7 +108,7 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {
   const psd = await fixture();
   for (const option of [["--stored-pixels"], ["--displacement-map", "map.png"]]) {
-    const { status, stderr } = calque("-i", psd, ...option);
+    const { status, stderr } = run("-i", psd, ...option);
     assert.equal(status, 2, option.join(" "));
     assert.match(stderr, /needs -o <file> or --verify/);
   }
@@ -122,20 +122,20 @@ test("a bad --width or --fit is a usage error", async () => {
     ["--width", "1.5"],
     ["--fit", "fill"],
   ]) {
-    const { status } = calque("-i", psd, "-o", out, ...option);
+    const { status } = run("-i", psd, "-o", out, ...option);
     assert.equal(status, 2, option.join(" "));
   }
 });
 
 test("--verify with -o is a usage error", async () => {
   const out = await outPath();
-  const { status } = calque("-i", await fixture(), "--verify", "-o", out);
+  const { status } = run("-i", await fixture(), "--verify", "-o", out);
   assert.equal(status, 2);
   assert.ok(!existsSync(out));
 });
 
 test("--verify reports a verdict and exits 0", async () => {
-  const { status, stdout } = calque("-i", await fixture(), "--verify", "--json");
+  const { status, stdout } = run("-i", await fixture(), "--verify", "--json");
   assert.equal(status, 0);
   assert.ok("layers" in JSON.parse(stdout));
 });
@@ -143,9 +143,9 @@ test("--verify reports a verdict and exits 0", async () => {
 test("a positional argument, an unknown option or a missing -i exits 2 with the usage", async () => {
   const psd = await fixture();
   for (const args of [["inspect", psd], ["-i", psd, "--bogus"], ["--json"]]) {
-    const { status, stderr } = calque(...args);
+    const { status, stderr } = run(...args);
     assert.equal(status, 2, args.join(" "));
-    assert.match(stderr, /Usage: calque -i/);
+    assert.match(stderr, /Usage: psd-compose -i/);
   }
 });
 
@@ -155,27 +155,27 @@ test("a name shared by smart objects that are all hidden exits 1 and lists the c
     smartObjectLayer("Logo", { sourceId: guid(1), hidden: true }),
     smartObjectLayer("Logo", { sourceId: guid(2), x: 20, hidden: true }),
   ]);
-  const { status, stderr } = calque("-i", psd, "-o", await outPath(), "--replace", "Logo=#ff0000");
+  const { status, stderr } = run("-i", psd, "-o", await outPath(), "--replace", "Logo=#ff0000");
   assert.equal(status, 1);
   assert.match(stderr, /Ambiguous selector "Logo".*"Logo#1" \(id:\d+\), "Logo#2"/);
 });
 
 test("--help prints the usage on stdout and exits 0", () => {
-  const { status, stdout } = calque("--help");
+  const { status, stdout } = run("--help");
   assert.equal(status, 0);
-  assert.match(stdout, /Usage: calque -i/);
+  assert.match(stdout, /Usage: psd-compose -i/);
 });
 
 test("--version prints the package version and exits 0", () => {
-  const { status, stdout } = calque("--version");
+  const { status, stdout } = run("--version");
   assert.equal(status, 0);
   assert.equal(stdout, `${pkg.version}\n`);
 });
 
 test("no argument prints the usage and exits 2", () => {
-  const { status, stdout } = calque();
+  const { status, stdout } = run();
   assert.equal(status, 2);
-  assert.match(stdout, /Usage: calque -i/);
+  assert.match(stdout, /Usage: psd-compose -i/);
 });
 
 test("--replace recolors a fill layer and a smart object in command-line order", async () => {
@@ -185,7 +185,7 @@ test("--replace recolors a fill layer and a smart object in command-line order",
     smartObjectLayer("Logo", { sourceId: guid(1) }),
   ]);
   const out = await outPath();
-  const { status, stdout } = calque(
+  const { status, stdout } = run(
     "-i",
     psd,
     "-o",
@@ -219,11 +219,11 @@ test("--replace refuses a file or SVG text on a fill layer, and lists the target
   ]);
   const out = await outPath();
   for (const source of ["logo.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>"]) {
-    const { status, stderr } = calque("-i", psd, "-o", out, "--replace", `Tint=${source}`);
+    const { status, stderr } = run("-i", psd, "-o", out, "--replace", `Tint=${source}`);
     assert.equal(status, 1, source);
     assert.match(stderr, /fill layer "Tint".*#rrggbb color/);
   }
-  const { status, stderr } = calque("-i", psd, "-o", out, "--replace", "Nope=#ff0000");
+  const { status, stderr } = run("-i", psd, "-o", out, "--replace", "Nope=#ff0000");
   assert.equal(status, 1);
   assert.match(stderr, /Smart objects: "Logo" \(id:\d+\)\. Fill layers: "Tint" \(id:\d+\)/);
 });

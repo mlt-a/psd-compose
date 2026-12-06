@@ -7,7 +7,7 @@ import { readPsdFile } from "./psd/read.ts";
 import { formatInspect, formatVerify } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
-const USAGE = `Usage: calque -i <psd> [options]
+const USAGE = `Usage: psd-compose -i <psd> [options]
 
 Without -o or --verify, describes the file. With -o, composes and writes an image.
 
@@ -183,7 +183,9 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (error: unknown) => {
-    process.stderr.write(`calque: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(
+      `psd-compose: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
     if (error instanceof UsageError) process.stderr.write(`\n${USAGE}`);
     process.exitCode = error instanceof UsageError ? 2 : 1;
   },

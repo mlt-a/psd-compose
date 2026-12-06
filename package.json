@@ -1,5 +1,5 @@
 {
-  "name": "calque",
+  "name": "@mlt-a/psd-compose",
   "version": "0.1.0",
   "description": "Headless PSD editor for agents: replace smart objects with SVG logos and export.",
   "keywords": [
@@ -9,14 +9,26 @@
     "psd",
     "smart-object"
   ],
+  "homepage": "https://github.com/mlt-a/psd-compose#readme",
+  "bugs": {
+    "url": "https://github.com/mlt-a/psd-compose/issues"
+  },
   "license": "MIT",
+  "author": "Antoine Millet (https://github.com/mlt-a)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mlt-a/psd-compose.git"
+  },
   "bin": {
-    "calque": "dist/cli.js"
+    "psd-compose": "dist/cli.js"
   },
   "files": [
     "dist"
   ],
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "prepack": "pnpm build",

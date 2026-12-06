@@ -245,7 +245,7 @@ test("fit cover fills the content and crops, stretch distorts", async () => {
 
 test("a JPEG export is resized to the requested width", async () => {
   const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
-  const path = join(await mkdtemp(join(tmpdir(), "calque-")), "out.jpg");
+  const path = join(await mkdtemp(join(tmpdir(), "psd-compose-")), "out.jpg");
   await doc.export(path, { format: "jpeg", width: 32 });
   const bytes = await readFile(path);
   assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8]);
@@ -256,7 +256,7 @@ test("a JPEG export is resized to the requested width", async () => {
 
 /** A wrapper SVG in `wrap/` whose relative hrefs reach logos in the sibling folder `logos/`. */
 async function writeWrapper(body: string): Promise<{ dir: string; wrapper: string }> {
-  const dir = await mkdtemp(join(tmpdir(), "calque-"));
+  const dir = await mkdtemp(join(tmpdir(), "psd-compose-"));
   await mkdir(join(dir, "wrap"));
   await mkdir(join(dir, "logos"));
   await writeFile(
@@ -324,7 +324,7 @@ test("a wrapper href that cannot be found is a source warning naming it", async 
 
 test("an export never overwrites a PSD", async () => {
   const doc = await openOver([placed("Logo", guid(1), [4, 4, 44, 44])]);
-  const path = join(await mkdtemp(join(tmpdir(), "calque-")), "mockup.psd");
+  const path = join(await mkdtemp(join(tmpdir(), "psd-compose-")), "mockup.psd");
   await assert.rejects(doc.export(path), /refusing to write an image over a PSD/);
 });
 

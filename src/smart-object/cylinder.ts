@@ -1,0 +1,85 @@
+import type { Warp } from "ag-psd";
+import type { Quad } from "../psd/model.ts";
+import type { Lattice } from "./draw.ts";
+import { homography, project, rectCorners } from "./homography.ts";
+
+/** The seven values of a cylinder warp, in content space (y down). */
+export interface CylinderRecord {
+  left: number;
+  bottom: number;
+  right: number;
+  top: number;
+  topDepth: number;
+  bottomDepth: number;
+  distance: number;
+}
+
+/** Steps across the visible half-turn, and down each column. */
+const WIDTH_STEPS = 128;
+const HEIGHT_STEPS = 64;
+
+/** The cylinder record of a warp. `undefined` when the values cannot describe a cylinder. */
+export function cylinderRecordOf(warp: Warp | undefined): CylinderRecord | undefined {
+  const values = warp?.values;
+  if (values?.length !== 7 || !values.every(Number.isFinite)) return undefined;
+  const [left, bottom, right, top, topDepth, bottomDepth, distance] = values as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (!(right > left) || !(bottom > top) || distance < 0 || distance > 1) return undefined;
+  return { left, bottom, right, top, topDepth, bottomDepth, distance };
+}
+
+/**
+ * The cylinder as one lattice: each column is a point of the visible half-turn placed by the
+ * projection of the cylinder, each row a cubic through four projected points of that column.
+ * Nothing is placed behind the silhouette.
+ */
+export function cylinderLattice(
+  record: CylinderRecord,
+  quad: Quad,
+  content: { width: number; height: number },
+): Lattice {
+  const { left, bottom, right, top, topDepth, bottomDepth, distance } = record;
+  const xc = (left + right) / 2;
+  const radius = (right - left) / 2;
+  const view = 1 + 50 ** distance;
+  const thetaS = Math.acos(1 / view);
+  const h = (theta: number) => Math.sin(theta) / (view - Math.cos(theta));
+  const hEdge = h(thetaS);
+
+  const envelopeTop = Math.min(top, top + topDepth * radius);
+  const envelopeBottom = Math.max(bottom, bottom + bottomDepth * radius);
+  const map = homography(rectCorners(left, envelopeTop, right, envelopeBottom), quad);
+
+  const width = WIDTH_STEPS + 1;
+  const height = HEIGHT_STEPS + 1;
+  const xy = new Float64Array(width * height * 2).fill(NaN);
+  const uv = new Float64Array(width * height * 2);
+  for (let i = 0; i < width; i++) {
+    const theta = -thetaS + (2 * thetaS * i) / WIDTH_STEPS;
+    const x = xc + (radius * h(theta)) / hEdge;
+    const e = Math.sqrt(Math.max(0, 1 - ((x - xc) / radius) ** 2));
+    const yTop = top + topDepth * radius * e;
+    const yBottom = bottom + bottomDepth * radius * e;
+    const points = [0, 1, 2, 3].map((j) => project(map, x, yTop + ((yBottom - yTop) * j) / 3));
+    const u = (0.5 + theta / Math.PI) * content.width;
+    for (let k = 0; k < height; k++) {
+      const t = k / HEIGHT_STEPS;
+      const at = (k * width + i) * 2;
+      uv[at] = u;
+      uv[at + 1] = t * content.height;
+      if (points.some((p) => !p)) continue;
+      const s = 1 - t;
+      const w = [s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t];
+      xy[at] = points.reduce((sum, p, j) => sum + w[j]! * p![0], 0);
+      xy[at + 1] = points.reduce((sum, p, j) => sum + w[j]! * p![1], 0);
+    }
+  }
+  return { width, height, xy, uv };
+}

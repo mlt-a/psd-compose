@@ -6,7 +6,7 @@ import type { PsdDocument } from "./psd/model.ts";
 import { coverCandidate } from "./psd/cover.ts";
 import { linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
-import { resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
+import { resolveFill, resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
 import { buildReport } from "./report.ts";
 import type { DocumentReport, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
@@ -87,6 +87,34 @@ export class Document {
     const replacement = {
       selector,
       affectedLayers: affected.map((l) => ({ id: l.id, selector: l.selector ?? `id:${l.id}` })),
+    };
+    this.#replacements.push(replacement);
+    return replacement;
+  }
+
+  /**
+   * Changes the color of a solid color fill layer. Its stored pixels are ignored from then on:
+   * the layer is drawn from the new color, with its mask, opacity, clipping and blend mode.
+   */
+  setFillColor(selector: string, color: string): Replacement {
+    if (this.#storedPixels) {
+      throw new Error("Cannot recolor a fill layer when drawing stored pixels");
+    }
+    const layer = resolveFill(this.psd, selector);
+    if (layer.fill?.type !== "color") {
+      throw new Error(
+        `Cannot recolor "${layer.name}": it is a ${layer.fill?.type ?? "unknown"} fill, only solid colors can change`,
+      );
+    }
+    const hex = color.trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(hex)) {
+      throw new Error(`Cannot recolor "${layer.name}": "${color}" is not a #rrggbb color`);
+    }
+    layer.fill = { type: "color", color: hex, recolored: true };
+    this.#raster = undefined;
+    const replacement = {
+      selector,
+      affectedLayers: [{ id: layer.id, selector: `id:${layer.id}` }],
     };
     this.#replacements.push(replacement);
     return replacement;

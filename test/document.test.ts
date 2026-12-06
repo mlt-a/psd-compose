@@ -7,7 +7,7 @@ import type { Layer } from "ag-psd";
 import { Document } from "../src/document.ts";
 import { SelectorError } from "../src/psd/selector.ts";
 import type { Raster } from "../src/raster/buffer.ts";
-import { guid, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
+import { fillLayer, guid, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const WHITE: [number, number, number, number] = [255, 255, 255, 255];
 
@@ -167,4 +167,61 @@ test("a replacement is refused when stored pixels are drawn", async () => {
   ]);
   const doc = await Document.open(path, { storedPixels: true });
   await assert.rejects(doc.replaceSmartObject("Logo", "#ff0000"), /stored pixels/);
+});
+
+test("a recolor draws the layer from the new color, not from its stored pixels", async () => {
+  // The stored pixels are green and cover the left half only: the recolor must ignore both.
+  const doc = await openOver([
+    fillLayer("Tint", [255, 0, 0], { stored: [0, 255, 0, 255], rect: [0, 0, 32, 64] }),
+  ]);
+  assert.deepEqual(pixel(doc.render(), 10, 10), [0, 255, 0, 255]);
+  const replacement = doc.setFillColor("Tint", "#0000FF");
+  assert.deepEqual(pixel(doc.render(), 10, 10), [0, 0, 255, 255]);
+  assert.deepEqual(pixel(doc.render(), 50, 10), [0, 0, 255, 255]);
+  const report = doc.report();
+  assert.deepEqual(report.fills[0]?.color, "#0000ff");
+  assert.deepEqual(report.replacements, [replacement]);
+  assert.equal(replacement.selector, "Tint");
+  assert.equal(replacement.affectedLayers[0]?.selector, `id:${replacement.affectedLayers[0]?.id}`);
+});
+
+test("a recolor keeps the mask, the fill opacity and the blend mode", async () => {
+  const doc = await openOver([
+    fillLayer("Tint", [255, 0, 0], {
+      fillOpacity: 0.5,
+      mask: { rect: [0, 0, 32, 64], value: 255, defaultColor: 0 },
+    }),
+  ]);
+  doc.setFillColor("id:" + doc.report().fills[0]!.id, "#0000ff");
+  // Half blue over white inside the mask, white outside it.
+  assert.deepEqual(pixel(doc.render(), 10, 10), [127, 127, 255, 255]);
+  assert.deepEqual(pixel(doc.render(), 50, 10), WHITE);
+});
+
+test("a recolor is refused on a gradient fill, a bad color or a layer that is not a fill", async () => {
+  const gradient = {
+    ...solidLayer("Ramp", [10, 10, 10, 255]),
+    vectorFill: {
+      type: "solid" as const,
+      name: "Ramp",
+      colorStops: [],
+      opacityStops: [],
+      angle: 0,
+      style: "linear" as const,
+    },
+  };
+  const doc = await openOver([gradient as Layer, fillLayer("Tint", [255, 0, 0])]);
+  assert.throws(() => doc.setFillColor("Ramp", "#00ff00"), /only solid colors/);
+  assert.throws(() => doc.setFillColor("Tint", "red"), /not a #rrggbb color/);
+  assert.throws(() => doc.setFillColor("Background", "#00ff00"), SelectorError);
+  assert.deepEqual(doc.report().replacements, []);
+});
+
+test("a recolor is refused when stored pixels are drawn", async () => {
+  const path = await writeFixture([
+    solidLayer("Background", WHITE),
+    fillLayer("Tint", [255, 0, 0]),
+  ]);
+  const doc = await Document.open(path, { storedPixels: true });
+  assert.throws(() => doc.setFillColor("Tint", "#00ff00"), /stored pixels/);
 });

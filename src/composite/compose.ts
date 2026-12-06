@@ -108,7 +108,7 @@ function maskOf(ctx: Context, layer: Layer): MaskPlane[] {
   let planes = ctx.masks.get(layer);
   if (!planes) {
     // A shape layer's stored pixels already carry its vector mask, antialiasing included.
-    const stored = layer.kind === "fill" && layerImage(layer);
+    const stored = layer.kind === "fill" && storedImage(layer);
     const vector = stored ? undefined : buildVectorMask(layer, ctx.doc.width, ctx.doc.height);
     planes = [buildMask(layer), vector].filter((plane) => plane !== undefined);
     ctx.masks.set(layer, planes);
@@ -209,9 +209,14 @@ function smartObjectPixels(ctx: Context, layer: Layer) {
   return undefined;
 }
 
+/** The pixels stored for a layer. A recolored fill layer has none: its color draws it. */
+function storedImage(layer: Layer) {
+  return layer.fill?.recolored ? undefined : layerImage(layer);
+}
+
 function layerSource(ctx: Context, layer: Layer): RowSource | undefined {
   const rendered = layer.smartObject && smartObjectPixels(ctx, layer);
-  const image = rendered ? rendered.image : layerImage(layer);
+  const image = rendered ? rendered.image : storedImage(layer);
   const bounds = rendered ? rendered.bounds : layer.bounds;
   if (image && bounds) {
     const effect = patternOverlayOf(ctx.doc, layer);

@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { guid, pixelLayer, smartObjectLayer, writeFixture } from "./fixtures/synthetic.ts";
+import sharp from "sharp";
+import {
+  fillLayer,
+  guid,
+  pixelLayer,
+  smartObjectLayer,
+  writeFixture,
+} from "./fixtures/synthetic.ts";
 
 const CLI = join(import.meta.dirname, "../src/cli.ts");
 const pkg = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8"));
@@ -148,4 +155,54 @@ test("no argument prints the usage and exits 2", () => {
   const { status, stdout } = calque();
   assert.equal(status, 2);
   assert.match(stdout, /Usage: calque -i/);
+});
+
+test("--replace recolors a fill layer and a smart object in command-line order", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    fillLayer("Tint", [255, 0, 0], { stored: [0, 255, 0, 255], rect: [0, 0, 8, 8] }),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const { status, stdout } = calque(
+    "-i",
+    psd,
+    "-o",
+    out,
+    "--json",
+    "--replace",
+    "Tint=#ff0000",
+    "--replace",
+    "Logo=#00ff00",
+    "--replace",
+    "Tint=#0000ff",
+  );
+  assert.equal(status, 0);
+  const report = JSON.parse(stdout);
+  assert.equal(report.fills[0].color, "#0000ff");
+  assert.deepEqual(
+    report.replacements.map((r: { selector: string }) => r.selector),
+    ["Tint", "Logo", "Tint"],
+  );
+  const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+  // Away from the Logo: the recolored fill, not its stored green.
+  const at = (40 * info.width + 40) * info.channels;
+  assert.deepEqual([...data.subarray(at, at + 3)], [0, 0, 255]);
+});
+
+test("--replace refuses a file or SVG text on a fill layer, and lists the targets of an unknown one", async () => {
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    fillLayer("Tint", [255, 0, 0]),
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  for (const source of ["logo.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>"]) {
+    const { status, stderr } = calque("-i", psd, "-o", out, "--replace", `Tint=${source}`);
+    assert.equal(status, 1, source);
+    assert.match(stderr, /fill layer "Tint".*#rrggbb color/);
+  }
+  const { status, stderr } = calque("-i", psd, "-o", out, "--replace", "Nope=#ff0000");
+  assert.equal(status, 1);
+  assert.match(stderr, /Smart objects: "Logo" \(id:\d+\)\. Fill layers: "Tint" \(id:\d+\)/);
 });

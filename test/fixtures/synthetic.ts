@@ -148,6 +148,23 @@ export function solidLayer(
   };
 }
 
+/**
+ * A solid color fill layer. Its stored pixels are `stored` (default: the fill color), to tell
+ * them from a render that draws the color.
+ */
+export function fillLayer(
+  name: string,
+  color: [number, number, number],
+  options: SolidOptions & { stored?: Rgba } = {},
+  size = SIZE,
+): Layer {
+  const [r, g, b] = color;
+  return {
+    ...solidLayer(name, options.stored ?? [r, g, b, 255], options, size),
+    vectorFill: { type: "color", color: { r, g, b } },
+  };
+}
+
 /** Writes and re-reads a PSD in memory, with pixels. `preview` is the stored flattened image. */
 export function fixtureDocument(
   layers: Layer[],

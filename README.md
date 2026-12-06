@@ -3,7 +3,7 @@
 Headless PSD editor for agents. Replace a smart object in a mock-up with an SVG logo, get a realistic image back, with measures that tell you how far to trust it.
 
 - No Photoshop, no network, no canvas: a TypeScript compositor on top of [ag-psd](https://github.com/Agamnentzar/ag-psd).
-- Operations, not scripts: open a PSD, replace a smart object, hide a layer, export.
+- Operations, not scripts: open a PSD, replace a smart object, recolor a fill layer, hide a layer, export.
 - Every run can print a JSON report (layers, smart object sizes, colors, warnings). The image is written to a file.
 - What the engine cannot draw is named in a warning. Nothing is skipped silently.
 
@@ -35,7 +35,7 @@ Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode
 
 `--json` prints the [report](#the-report), without a render (so no `averageColor`).
 
-A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`.
+A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`. Only smart objects get a `name#n`: other layers take a name or `id:<n>`.
 
 ### Render: `calque -i <psd> -o <file> [options]`
 
@@ -48,13 +48,16 @@ calque -i mockup.psd -o out.png \
 ```
 
 - `--replace "<smart object>=<source>"`: repeatable. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
+- `--replace "<fill layer>=#rrggbb"`: recolors a solid color fill layer. The stored pixels are ignored: the layer is drawn from the new color, with its mask, fill opacity, clipping and blend mode. A file or SVG text is refused, and so is a gradient or pattern fill (exit 1).
 - `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`code: "cover"`, with the layer `id`) and never hides it for you.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
 - `--displacement-map <file>`: the map of a displace filter, when the PSD does not carry it.
 
-All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them under `replacements[].affectedLayers`.
+A `--replace` selector names a smart object first, then a fill layer. A name shared by both goes to the smart object: use `id:<n>` for the fill layer. An unknown or ambiguous selector lists the smart objects and the fill layers.
+
+All `--hide` apply first, then the `--replace` in command-line order. Layers that share one source change together. The report lists them under `replacements[].affectedLayers`. A recolor lists the fill layer as `id:<n>`.
 
 `--replace`, `--hide`, `--fit` and `--width` without `-o` are usage errors: they would do nothing.
 
@@ -65,7 +68,7 @@ Measures how close the render is to what Photoshop stored in the file, and ends 
 ### Exit codes
 
 - `0`: success. A fidelity verdict that fails does not change it.
-- `1`: runtime error (unreadable file, ambiguous selector, refused replacement).
+- `1`: runtime error (unreadable file, ambiguous selector, refused replacement or recolor).
 - `2`: usage error. The message and the usage go to stderr.
 
 ## For agents
@@ -76,7 +79,8 @@ Read the JSON on stdout, then open the PNG. The cycle:
 2. Read `smartObjects[]`: `selector`, `contentWidth` x `contentHeight` (draw the logo with that aspect ratio) and `replaceable` (`reason` says why not).
 3. Read `warnings[]`. A `cover` warning names a layer that hides the mock-up: hide it with `--hide id:<n>`.
 4. Render: `calque -i mockup.psd --hide id:12 --replace "Design=logo.svg" -o out.png --json`.
-5. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
+5. To recolor a solid color fill layer, read `fills[]` and add `--replace "Background color=#e8d8c0"` (or `id:<n>`). It takes only a `#rrggbb` color.
+6. Open `out.png`. Check `replacements[].affectedLayers` and the remaining warnings.
 
 ## The report
 
@@ -87,8 +91,8 @@ Read the JSON on stdout, then open the PNG. The cycle:
 | `document`     | `width`, `height`                                                                                    |
 | `layers`       | The layer tree, top to bottom: `id`, `name`, `type`, `visible`, `bbox`, `children`                   |
 | `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
-| `fills`        | Solid color fill layers: `id`, `name`, `color`                                                       |
-| `replacements` | The replacements made so far, with the layers they changed                                           |
+| `fills`        | Solid color fill layers: `id`, `name`, `color` (the new color after a recolor)                       |
+| `replacements` | The replacements and recolors made so far, with the layers they changed                              |
 | `warnings`     | See [Warnings](#warnings)                                                                            |
 
 Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover` warning names.

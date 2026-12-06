@@ -63,7 +63,8 @@ export interface Layer {
   vectorMask: boolean;
   /** Enabled layer effects, by name. */
   effects: string[];
-  fill?: { type: string; color?: string };
+  /** `recolored`: the color was changed, so the stored pixels no longer apply. */
+  fill?: { type: string; color?: string; recolored?: boolean };
   adjustment?: string;
   smartObject?: SmartObjectInfo;
   /** Top to bottom, as in the Photoshop layers panel. */

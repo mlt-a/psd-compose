@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { Document, inspectFile } from "./document.ts";
 import type { Warning } from "./psd/model.ts";
 import { readPsdFile } from "./psd/read.ts";
+import { resolveReplaceTarget } from "./psd/selector.ts";
 import { formatInspect, formatVerify } from "./report.ts";
 import { verifyDocument, verifyLayers } from "./verify.ts";
 
@@ -13,8 +14,9 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
 
   -i, --input <psd>        The PSD file (required)
   -o, --output <file>      Write the composed image: a PNG, or a JPEG for a .jpg path
-      --replace "<smart object>=<source>"
-                           Replace a smart object's content (repeatable, applied in order)
+      --replace "<layer>=<source>"
+                           Replace a smart object's content, or recolor a solid color fill
+                           layer with a #rrggbb color (repeatable, applied in order)
       --hide <layer>       Hide a layer (repeatable, applied before the replacements)
       --fit contain|cover|stretch
                            How a replacement fills the content (default: contain)
@@ -29,7 +31,9 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --version            Show the version
 
 A source is an SVG, PNG or JPEG file, SVG text or a #rrggbb color, drawn at the size of the
-smart object content (see "content" when describing). A layer is a name, name#n or id:<n>.
+smart object content (see "content" when describing). A fill layer only takes a #rrggbb color.
+A layer is a name, name#n or id:<n>. For --replace, a smart object wins over a fill layer
+with the same name.
 
 A displace filter stores the path of its map, not the map: it is read next to the PSD, or from
 --displacement-map.
@@ -144,7 +148,7 @@ async function main(argv: string[]): Promise<number> {
   const replacements = (values.replace ?? []).map((spec) => {
     const at = spec.indexOf("=");
     if (at < 1 || at === spec.length - 1) {
-      throw new UsageError(`--replace takes "<smart object>=<source>", got "${spec}"`);
+      throw new UsageError(`--replace takes "<layer>=<source>", got "${spec}"`);
     }
     return [spec.slice(0, at), spec.slice(at + 1)] as const;
   });
@@ -154,6 +158,16 @@ async function main(argv: string[]): Promise<number> {
   });
   for (const layer of values.hide ?? []) doc.setVisible(layer, false);
   for (const [selector, source] of replacements) {
+    const target = resolveReplaceTarget(doc.psd, selector);
+    if (target.kind === "fill") {
+      if (!/^#[0-9a-f]{6}$/i.test(source.trim())) {
+        throw new Error(
+          `Cannot replace fill layer "${target.layer.name}" with "${source}": a fill layer takes a #rrggbb color`,
+        );
+      }
+      doc.setFillColor(selector, source);
+      continue;
+    }
     // In order: a later replacement of a shared source wins.
     // oxlint-disable-next-line no-await-in-loop
     await doc.replaceSmartObject(selector, source, { fit });

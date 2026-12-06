@@ -85,3 +85,49 @@ export function resolveLayer(doc: PsdDocument, selector: string): Layer {
   }
   throw new SelectorError(`No layer matches "${selector}"`);
 }
+
+export function fillLayers(doc: PsdDocument): Layer[] {
+  const found: Layer[] = [];
+  walkLayers(doc.layers, (layer) => {
+    if (layer.kind === "fill") found.push(layer);
+  });
+  return found;
+}
+
+function matchesFill(layer: Layer, selector: string): boolean {
+  const byId = /^id:(\d+)$/.exec(selector);
+  return byId ? layer.id === Number(byId[1]) : layer.name === selector;
+}
+
+/** Finds a fill layer (`kind === "fill"`, of any type) by name or `id:<n>`. */
+export function resolveFill(doc: PsdDocument, selector: string): Layer {
+  const fills = fillLayers(doc);
+  const matches = fills.filter((layer) => matchesFill(layer, selector));
+  if (matches.length === 1) return matches[0]!;
+  if (matches.length > 1) {
+    const candidates = matches.map((l) => `"${l.name}" (id:${l.id})`).join(", ");
+    throw new SelectorError(`Ambiguous selector "${selector}", use one of: ${candidates}`);
+  }
+  const available = fills.map((l) => `"${l.name}" (id:${l.id})`).join(", ") || "none";
+  throw new SelectorError(`No fill layer matches "${selector}". Available: ${available}`);
+}
+
+export type ReplaceTarget = { kind: "smart-object" | "fill"; layer: Layer };
+
+/**
+ * What `--replace` targets: a smart object when the selector matches one, else a fill layer. So
+ * a smart object wins a name shared with a fill layer, and `id:<n>` reaches either.
+ */
+export function resolveReplaceTarget(doc: PsdDocument, selector: string): ReplaceTarget {
+  const objects = smartObjects(doc);
+  const isSmart = objects.some((l) => l.selector === selector || matchesFill(l, selector));
+  if (isSmart) return { kind: "smart-object", layer: resolveSelector(doc, selector) };
+  if (fillLayers(doc).some((layer) => matchesFill(layer, selector))) {
+    return { kind: "fill", layer: resolveFill(doc, selector) };
+  }
+  const list = (layers: Layer[]) =>
+    layers.map((l) => `"${l.selector ?? l.name}" (id:${l.id})`).join(", ") || "none";
+  throw new SelectorError(
+    `No smart object or fill layer matches "${selector}". Smart objects: ${list(objects)}. Fill layers: ${list(fillLayers(doc))}`,
+  );
+}

@@ -1,6 +1,6 @@
 # calque
 
-Headless PSD editor for agents: a CLI and an MCP server over the same `Document` operations.
+Headless PSD editor for agents: a CLI over the `Document` operations.
 
 ## Language
 
@@ -10,7 +10,7 @@ Headless PSD editor for agents: a CLI and an MCP server over the same `Document`
 
 - `src/psd/`: ag-psd reading and the normalized layer model.
 - `src/composite/`: the compositor. `src/smart-object/`: smart object rendering and smart filters.
-- `src/document.ts`: the operations API that `src/cli.ts` and `src/mcp.ts` expose.
+- `src/document.ts`: the operations API that `src/cli.ts` exposes.
 - `scripts/corpus.ts`: runs the CLI logic over `$CALQUE_CORPUS` (real PSD files, never committed).
 - `test/fixtures/`: synthetic PSD files generated with `writePsd`.
 

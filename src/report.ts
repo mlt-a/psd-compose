@@ -43,7 +43,7 @@ export interface Replacement {
   affectedLayers: { id: number; selector: string }[];
 }
 
-/** What `inspect --json`, `render` and the MCP tools all report, in the same shape. */
+/** What `inspect --json` and `render` both report, in the same shape. */
 export interface DocumentReport {
   document: { width: number; height: number };
   /** The layer tree, top to bottom. */

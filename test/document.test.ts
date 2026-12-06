@@ -99,6 +99,14 @@ test("a smart object that cannot be recomputed refuses the replacement with the 
   await assert.rejects(doc.replaceSmartObject("Cup", "#ff0000"), /arc warp is not rendered/);
 });
 
+test("a layer is hidden with the id taken from the report alone", async () => {
+  const doc = await openOver([solidLayer("Sticker", [255, 0, 0, 255], { rect: [0, 0, 20, 20] })]);
+  const sticker = doc.report().layers.find((l) => l.name === "Sticker")!;
+  assert.deepEqual(pixel(doc.render(), 5, 5), [255, 0, 0, 255]);
+  doc.setVisible(`id:${sticker.id}`, false);
+  assert.deepEqual(pixel(doc.render(), 5, 5), [255, 255, 255, 255]);
+});
+
 test("hiding a covering layer renders the mock-up and drops the warning", async () => {
   const doc = await openOver([
     placed("Logo", guid(1), [4, 4, 44, 44]),

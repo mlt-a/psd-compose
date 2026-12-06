@@ -25,7 +25,7 @@ Requires Node 22.18 or later. Once published, the command is `calque`.
 
 Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its selector, placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
 
-`--json` prints the [report](#the-report): the same shape as `render` and the MCP tools, without a render (so no `averageColor`).
+`--json` prints the [report](#the-report): the same shape as `render`, without a render (so no `averageColor`).
 
 A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`.
 
@@ -51,36 +51,9 @@ Layers that share one source change together. The report lists them under `repla
 
 Measures how close the render is to what Photoshop stored in the file, and ends with a verdict: whether the document reaches 40 dB and how many smart objects reach 33 dB. See [Fidelity](#fidelity). With `--json`, each smart object and the document carry `passed` (`null` when nothing was compared) and PSNR values are capped at 100 (identical).
 
-## MCP server
-
-`calque mcp` serves the same operations to an agent over stdio.
-
-```sh
-claude mcp add calque -- calque mcp
-# From a clone, before the npm release:
-claude mcp add calque -- node /path/to/calque/dist/cli.js mcp
-```
-
-| Tool                     | What it does                                                                 |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `open_document`          | Opens a PSD. Returns an `id`, the report and a preview.                       |
-| `replace_smart_object`   | Replaces a smart object with `svg` (text) or `source` (path or `#rrggbb`).    |
-| `set_layer_visibility`   | Shows or hides any layer or group (for example a covering layer).            |
-| `export_image`           | Writes the render to a PNG or JPEG file, optionally resized. Refuses a `.psd` path. |
-| `close_document`         | Frees a document.                                                            |
-
-Every tool but `close_document` returns the JSON report and a PNG preview of at most 1024 px on its longest side. Only `open_document` includes the `layers` tree: take layer ids from it. Documents live in memory for the session. The PSD file is never modified.
-
-The intended loop for an agent:
-
-1. `open_document`, then read `smartObjects[].contentWidth` and `contentHeight` and the `warnings`.
-2. Hide a covering layer if the warnings name one.
-3. Draw the SVG with a `viewBox` of `0 0 contentWidth contentHeight`, then `replace_smart_object`.
-4. Look at the preview, adjust, then `export_image`.
-
 ## The report
 
-`calque inspect --json`, `calque render` (which adds `file`) and every MCP tool (which add `id`, and `file` for `export_image`) return the same report, except that MCP tools other than `open_document` leave out `layers`:
+`calque inspect --json` and `calque render` (which adds `file`) return the same report:
 
 | Key            | Content                                                                                              |
 | -------------- | ---------------------------------------------------------------------------------------------------- |
@@ -177,4 +150,4 @@ CALQUE_CORPUS=/path/to/psd-folder pnpm corpus
 
 ## License
 
-MIT, see `LICENSE`. Dependencies keep their own licenses: [`@resvg/resvg-js`](https://github.com/yisibl/resvg-js) (SVG rendering) is MPL-2.0, `@modelcontextprotocol/server` is Apache-2.0, `ag-psd` is MIT, `sharp` is Apache-2.0.
+MIT, see `LICENSE`. Dependencies keep their own licenses: [`@resvg/resvg-js`](https://github.com/yisibl/resvg-js) (SVG rendering) is MPL-2.0, `ag-psd` is MIT, `sharp` is Apache-2.0.

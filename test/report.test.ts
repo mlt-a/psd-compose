@@ -5,12 +5,9 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { Client } from "@modelcontextprotocol/client";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
 import type { Layer } from "ag-psd";
 import sharp from "sharp";
 import { Document } from "../src/document.ts";
-import { createServer } from "../src/mcp.ts";
 import { guid, solidLayer, writeFixture } from "./fixtures/synthetic.ts";
 
 const run = promisify(execFile);
@@ -53,34 +50,15 @@ async function cliJson(...args: string[]) {
   return JSON.parse(stdout);
 }
 
-async function connect(): Promise<Client> {
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  await createServer().connect(serverSide);
-  const client = new Client({ name: "test", version: "0" });
-  await client.connect(clientSide);
-  return client;
-}
-
-type Block = { type: string; text?: string; data?: string };
-
-async function call(client: Client, name: string, args: Record<string, unknown>) {
-  const result = await client.callTool({ name, arguments: args });
-  const content = result.content as Block[];
-  const report = JSON.parse(content.find((b) => b.type === "text")!.text!);
-  return { report, image: content.find((b) => b.type === "image") };
-}
-
-test("inspect, render and the MCP tools report the same keys", async () => {
+test("inspect and render report the same keys", async () => {
   const path = await fixture();
   const out = join(await mkdtemp(join(tmpdir(), "calque-")), "out.png");
   const inspected = await cliJson("inspect", path, "--json");
   const rendered = await cliJson("render", path, "--out", out);
-  const { report: opened } = await call(await connect(), "open_document", { path });
 
-  const reportKeys = (r: object) => Object.keys(r).filter((k) => k !== "file" && k !== "id");
+  const reportKeys = (r: object) => Object.keys(r).filter((k) => k !== "file");
   const expected = reportKeys(rendered).toSorted();
   assert.deepEqual(reportKeys(inspected).toSorted(), expected);
-  assert.deepEqual(reportKeys(opened).toSorted(), expected);
 
   // Inspect draws nothing, so only the mean color is missing from a smart object.
   const smartKeys = (r: { smartObjects: object[] }) =>
@@ -88,7 +66,6 @@ test("inspect, render and the MCP tools report the same keys", async () => {
       .filter((k) => k !== "averageColor")
       .toSorted();
   assert.deepEqual(smartKeys(inspected), smartKeys(rendered));
-  assert.deepEqual(smartKeys(opened), smartKeys(rendered));
   assert.equal(inspected.smartObjects[0].averageColor, undefined);
   assert.ok(rendered.smartObjects[0].averageColor);
   assert.deepEqual(inspected.layers, rendered.layers);
@@ -117,28 +94,6 @@ test("layers that share a source list each other, and a refusal on one blocks bo
   assert.deepEqual(front?.sharedWith, [back?.id]);
   assert.equal(front?.replaceable, false);
   assert.match(front?.reason ?? "", /"Back" shares its content: .*arc warp/);
-});
-
-test("an agent hides an ordinary layer with the id from the report alone", async () => {
-  const path = await fixture();
-  const client = await connect();
-  const { report } = await call(client, "open_document", { path });
-  const sticker = report.layers.find((l: { name: string }) => l.name === "Sticker");
-  assert.deepEqual(
-    [sticker.type, sticker.visible, sticker.bbox],
-    ["pixel", true, { left: 0, top: 0, right: 20, bottom: 20 }],
-  );
-
-  const hidden = await call(client, "set_layer_visibility", {
-    document: report.id,
-    layer: `id:${sticker.id}`,
-    visible: false,
-  });
-  const { data, info } = await sharp(Buffer.from(hidden.image!.data!, "base64"))
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  const at = (5 * info.width + 5) * info.channels;
-  assert.deepEqual([...data.subarray(at, at + 3)], [255, 255, 255]);
 });
 
 test("export infers the format from the extension and reports the file", async () => {

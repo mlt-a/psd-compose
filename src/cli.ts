@@ -19,6 +19,12 @@ Without -o or --verify, describes the file. With -o, composes and writes an imag
       --replace "<layer>=<source>"
                            Replace a smart object's content, or recolor a solid color fill
                            layer with a #rrggbb color (repeatable, applied in order)
+      --displace "<layer>=<source layer>[@scale=<n>,blur=<px>]"
+                           Displace a smart object by the luminance of another layer, drawn
+                           alone (hidden or not): bright pixels pull the content one way, dark
+                           ones the other, around the mean under the smart object. scale is in
+                           percent, 100 moves up to 128 px (default: 10); blur is a deviation
+                           in px (default: 2). Repeatable, applied after --replace
       --match-color        Adjust each --replace with a #rrggbb color until the layer composes
                            to that color (its mean color under the layer's coverage), whatever
                            its blend mode: up to 6 renders per color
@@ -65,6 +71,7 @@ const OPTIONS = {
   replace: { type: "string", multiple: true },
   hide: { type: "string", multiple: true },
   "hide-covers": { type: "boolean" },
+  displace: { type: "string", multiple: true },
   "match-color": { type: "boolean" },
   fit: { type: "string" },
   width: { type: "string" },
@@ -77,6 +84,50 @@ const OPTIONS = {
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const;
+
+const DISPLACE_SYNTAX = `"<layer>=<source layer>[@scale=<n>,blur=<px>]"`;
+const DISPLACE_OPTIONS = /^(scale|blur)=/i;
+const NUMBER = /^-?(?:\d+\.?\d*|\.\d+)$/;
+
+/**
+ * Splits a `--displace` value. The options are the text after the last `@` when it starts with
+ * `scale=` or `blur=`: a layer name may hold an `@`.
+ */
+function parseDisplace(spec: string): {
+  selector: string;
+  source: string;
+  scale?: number;
+  blur?: number;
+} {
+  const at = spec.indexOf("=");
+  if (at < 1 || at === spec.length - 1) {
+    throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
+  }
+  const selector = spec.slice(0, at);
+  let source = spec.slice(at + 1);
+  const options: { scale?: number; blur?: number } = {};
+  const last = source.lastIndexOf("@");
+  if (last >= 0 && DISPLACE_OPTIONS.test(source.slice(last + 1))) {
+    const fail = (why: string) =>
+      new UsageError(
+        `Invalid --displace options "@${source.slice(last + 1)}": ${why}. Expected ${DISPLACE_SYNTAX}`,
+      );
+    for (const part of source.slice(last + 1).split(",")) {
+      const [key, value, ...extra] = part.trim().split("=");
+      const name = key?.toLowerCase();
+      if ((name !== "scale" && name !== "blur") || value === undefined || extra.length > 0) {
+        throw fail(`unknown part "${part}"`);
+      }
+      if (options[name] !== undefined) throw fail(`"${name}=" is given twice`);
+      if (!NUMBER.test(value)) throw fail(`${name}= takes a number`);
+      if (name === "blur" && Number(value) < 0) throw fail("blur= must be 0 or more");
+      options[name] = Number(value);
+    }
+    source = source.slice(0, last);
+  }
+  if (source === "") throw new UsageError(`--displace takes ${DISPLACE_SYNTAX}, got "${spec}"`);
+  return { selector, source, ...options };
+}
 
 function json(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
@@ -138,6 +189,7 @@ async function main(argv: string[]): Promise<number> {
   if (!render) {
     const needsOutput = [
       values.replace && "--replace",
+      values.displace && "--displace",
       values.hide && "--hide",
       values["hide-covers"] && "--hide-covers",
       values["match-color"] && "--match-color",
@@ -209,6 +261,7 @@ async function main(argv: string[]): Promise<number> {
       "--fit cannot be combined with a placement (@x,y,w=...): the placed logo keeps its own ratio",
     );
   }
+  const displacements = (values.displace ?? []).map(parseDisplace);
   const colors = replacements
     .map(([selector, { source }]) => [selector, source] as const)
     .filter(([, source]) => /^#[0-9a-f]{6}$/i.test(source.trim()));
@@ -226,6 +279,8 @@ async function main(argv: string[]): Promise<number> {
     // oxlint-disable-next-line no-await-in-loop
     await doc.replace(selector, source, { fit, placement });
   }
+  for (const { selector, source, ...options } of displacements)
+    doc.displace(selector, source, options);
   const matches: string[] = [];
   if (values["match-color"]) {
     for (const [selector, target] of colors) {

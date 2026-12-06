@@ -1,6 +1,6 @@
 import type { Filter } from "ag-psd";
 import type { Bounds, Layer } from "../psd/model.ts";
-import { displacementMap, hasDisplacementMap, placedData } from "../psd/pixels.ts";
+import { addedDisplace, displacementMap, hasDisplacementMap, placedData } from "../psd/pixels.ts";
 import { gaussianBlur } from "../raster/blur.ts";
 import type { Raster } from "../raster/buffer.ts";
 import { buildPyramid } from "../raster/sample.ts";
@@ -22,7 +22,7 @@ function enabledFilters(layer: Layer): Filter[] {
 }
 
 export function hasFilters(layer: Layer): boolean {
-  return enabledFilters(layer).length > 0;
+  return enabledFilters(layer).length > 0 || !!addedDisplace(layer);
 }
 
 /** Smart filters drawn from the content. A layer with any other filter keeps its stored pixels. */
@@ -76,12 +76,14 @@ const displaceReach = (scale: number) => Math.ceil((Math.abs(scale) * 128) / 100
  * How far outside the canvas the layer must be drawn for its filters to read all they need. The
  * reaches of blur and displace add up along the list, read from the last filter to the first. A
  * perspective warp reads the box of its source vertices. Never more than half the document: that
- * is the farthest a perspective warp is known to pull content from.
+ * is the farthest a perspective warp is known to pull content from. A displacement added by
+ * `--displace` comes after the filters of the file.
  */
 export function filterMargin(layer: Layer, canvas: { width: number; height: number }): number {
   const cap = Math.ceil(Math.max(canvas.width, canvas.height) / 2);
-  let need = 0;
-  let margin = 0;
+  const added = addedDisplace(layer);
+  let need = added ? displaceReach(added.scale) : 0;
+  let margin = need;
   for (const filter of enabledFilters(layer).toReversed()) {
     if (filter.type === "gaussian blur") {
       const sigma = filter.filter.radius.value;
@@ -128,6 +130,11 @@ export function applyFilters(
     } else if (filter.type === "displace") {
       result = displace(result, filter.filter, displacementMap(layer)!, canvas, limit);
     }
+  }
+  const added = addedDisplace(layer);
+  if (added) {
+    const scales = { horizontalScale: added.scale, verticalScale: added.scale };
+    result = displace(result, scales, added.map, canvas, limit);
   }
   return crop(result, { left: 0, top: 0, right: canvas.width, bottom: canvas.height });
 }
@@ -310,7 +317,7 @@ type Displace = Extract<Filter, { type: "displace" }>["filter"];
  */
 function displace(
   pixels: SmartObjectPixels,
-  filter: Displace,
+  filter: Pick<Displace, "horizontalScale" | "verticalScale">,
   map: Raster,
   canvas: { width: number; height: number },
   limit: Bounds,

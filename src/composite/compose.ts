@@ -87,6 +87,26 @@ export function renderDocument(doc: PsdDocument, options: ComposeOptions = {}): 
 }
 
 /**
+ * One layer drawn alone on a transparent canvas: with its own masks and fill opacity, in normal
+ * mode at full opacity, whether it is visible or not. A group is composed from its children.
+ */
+export function renderLayer(doc: PsdDocument, layer: Layer): Raster {
+  const ctx: Context = { doc, storedPixels: false, width: doc.width, masks: new Map(), free: [] };
+  const raster: Raster = {
+    width: doc.width,
+    height: doc.height,
+    data: new Uint8ClampedArray(doc.width * doc.height * 4),
+  };
+  for (let y0 = 0; y0 < doc.height; y0 += BAND_ROWS) {
+    const band = acquire(ctx, y0, Math.min(BAND_ROWS, doc.height - y0));
+    drawLayer(ctx, layer, band, { mode: "normal", opacity: 1, isolate: true });
+    storeBand(band, raster);
+    release(ctx, band);
+  }
+  return raster;
+}
+
+/**
  * Where `layer` shows, strip by strip: its own alpha (stored or rendered), its masks, its fill
  * opacity, and the alpha of its clipping base when it is clipped, then the same masks and clipping
  * base of each group above it. Not any opacity or blend mode.

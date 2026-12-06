@@ -132,3 +132,19 @@ export function noteDisplacementMap(layer: Layer): void {
 export function hasDisplacementMap(layer: Layer): boolean {
   return foundMaps.has(layer);
 }
+
+/** A displacement added by `--displace`: the map is the size of the canvas, `scale` is in percent. */
+export interface AddedDisplace {
+  map: Raster;
+  scale: number;
+}
+
+const addedDisplaces = new WeakMap<Layer, AddedDisplace>();
+
+export function linkAddedDisplace(layer: Layer, added: AddedDisplace): void {
+  addedDisplaces.set(layer, added);
+}
+
+export function addedDisplace(layer: Layer): AddedDisplace | undefined {
+  return addedDisplaces.get(layer);
+}

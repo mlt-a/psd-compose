@@ -111,6 +111,58 @@ test("--hide-covers hides the covering layers, and nothing is hidden without it"
   assert.deepEqual([after.layers[0].name, after.layers[0].visible], ["Delete this layer", false]);
 });
 
+test("--displace without -o is a usage error, and so are a malformed value and invalid options", async () => {
+  const psd = await fixture();
+  const out = await outPath();
+  const missing = run("-i", psd, "--displace", "Logo=Background");
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /--displace needs -o <file>/);
+  for (const value of [
+    "Logo",
+    "Logo=",
+    "Logo=Background@scale=fast",
+    "Logo=Background@blur=-1",
+    "Logo=Background@scale=5,scale=6",
+    "Logo=Background@blur=1,extra=2",
+  ]) {
+    const { status, stderr } = run("-i", psd, "-o", out, "--displace", value);
+    assert.equal(status, 2, value);
+    assert.match(stderr, /--displace/, value);
+  }
+});
+
+test("--displace reads the options after the last @, and keeps an @ in a layer name", async () => {
+  // Gray 100 for x < 8 and 200 beyond: the mean under the logo (x 0..16) is 150, a step of 50
+  // each way, so a scale of 10 reads the content 5 px away: left of the step to the left, right
+  // of it to the right.
+  const data = new Uint8ClampedArray(64 * 64 * 4);
+  for (let i = 0; i < data.length; i += 4) data.set([0, 0, 0, 255], i);
+  for (let i = 0; i < data.length; i += 4) data.fill((i / 4) % 64 < 8 ? 100 : 200, i, i + 3);
+  const map = { ...pixelLayer("Map@2x"), imageData: { width: 64, height: 64, data } };
+  const psd = await writeFixture([
+    pixelLayer("Background"),
+    map,
+    smartObjectLayer("Logo", { sourceId: guid(1) }),
+  ]);
+  const out = await outPath();
+  const result = run(
+    ...[
+      "-i",
+      psd,
+      "-o",
+      out,
+      "--replace",
+      "Logo=#ff0000",
+      "--displace",
+      "Logo=Map@2x@scale=10,blur=0",
+    ],
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const raster = await sharp(out).raw().toBuffer();
+  const red = (x: number) => raster[(8 * 64 + x) * 4] === 255 && raster[(8 * 64 + x) * 4 + 1] === 0;
+  assert.deepEqual([3, 6, 9, 12].map(red), [false, true, true, false]);
+});
+
 test("--stored-pixels and --displacement-map need -o or --verify", async () => {
   const psd = await fixture();
   for (const option of [["--stored-pixels"], ["--displacement-map", "map.png"]]) {

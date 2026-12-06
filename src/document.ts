@@ -1,12 +1,18 @@
 import { stat } from "node:fs/promises";
-import { composedAverage, coverageRows, movedPixels, renderDocument } from "./composite/compose.ts";
+import {
+  composedAverage,
+  coverageRows,
+  movedPixels,
+  renderDocument,
+  renderLayer,
+} from "./composite/compose.ts";
 import { loadLogo, loadPlaced, loadSource, rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit, LoadedSource } from "./image-io.ts";
 import type { Placement } from "./placement.ts";
 import { createWarning, isHexColor, missingHashHint } from "./psd/model.ts";
 import type { Layer, PsdDocument, Quad } from "./psd/model.ts";
 import { coverCandidate, isOpaque } from "./psd/cover.ts";
-import { forgetLayerImage, linkDecodedImage } from "./psd/pixels.ts";
+import { forgetLayerImage, linkAddedDisplace, linkDecodedImage } from "./psd/pixels.ts";
 import { solveColor } from "./match-color.ts";
 import type { Rgb } from "./match-color.ts";
 import { readPsdFile } from "./psd/read.ts";
@@ -20,6 +26,7 @@ import {
 import { buildReport } from "./report.ts";
 import type { DocumentReport, MatchedColor, Replacement } from "./report.ts";
 import type { Raster } from "./raster/buffer.ts";
+import { luminanceMap, meanLuminance } from "./raster/luminance.ts";
 import { invalidateContent } from "./smart-object/content.ts";
 import { invalidateRender, unrenderable } from "./smart-object/render.ts";
 
@@ -52,6 +59,13 @@ function svgScale(placed: Layer[], contentWidth: number, contentHeight: number):
 export interface ReplaceOptions {
   fit?: Fit;
   placement?: Placement;
+}
+
+export interface DisplaceOptions {
+  /** Displacement in percent of 128 px, as in the displace filter (default 10). */
+  scale?: number;
+  /** Deviation, in pixels, of the blur applied to the map (default 2). */
+  blur?: number;
 }
 
 export interface OpenOptions {
@@ -182,6 +196,45 @@ export class Document {
     };
     this.#replacements.push(replacement);
     return replacement;
+  }
+
+  /**
+   * Displaces the smart objects a selector designates (see `resolveSelector`) by the luminance of
+   * another layer, drawn alone with its masks and whether it is visible or not. That luminance,
+   * relative to its mean under the smart objects, makes a displacement map (see `luminanceMap`)
+   * that is applied after the filters of the file. A flat source moves nothing. A second call
+   * replaces the first; a replacement of the content keeps it.
+   */
+  displace(selector: string, source: string, { scale = 10, blur = 2 }: DisplaceOptions = {}): void {
+    if (this.#storedPixels) {
+      throw new Error("Cannot displace a smart object when drawing stored pixels");
+    }
+    if (!Number.isFinite(scale) || !Number.isFinite(blur) || blur < 0) {
+      throw new Error("Cannot displace: scale must be a number and blur a number of 0 or more");
+    }
+    const targets = resolveSelector(this.psd, selector);
+    for (const l of targets) {
+      const why = unrenderable(l);
+      if (why) throw new Error(`Cannot displace "${l.selector}": ${why}`);
+    }
+    const layer = resolveLayer(this.psd, source);
+    const light = renderLayer(this.psd, layer);
+    // Where the smart objects show before the displacement, which the map is measured under.
+    const mean = meanLuminance(
+      light,
+      targets.map((l) => renderLayer(this.psd, l)),
+    );
+    if (mean === undefined) {
+      throw new Error(
+        `Cannot displace "${selector}" by "${source}": the layer does not cover the smart object`,
+      );
+    }
+    const map = luminanceMap(light, { blur, mean });
+    for (const l of targets) {
+      linkAddedDisplace(l, { map, scale });
+      invalidateRender(l);
+    }
+    this.#raster = undefined;
   }
 
   /**

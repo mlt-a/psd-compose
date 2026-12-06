@@ -25,6 +25,8 @@ Requires Node 22.18 or later. Once published, the command is `calque`.
 
 Lists the layer tree, top to bottom as in the Photoshop layers panel: blend mode, opacity, masks, clipping, and for each smart object its selector, placement quad, content size, warp, filters and the layers that share its source. Warnings name every feature the engine does not render.
 
+`--json` prints the [report](#the-report): the same shape as `render` and the MCP tools, without a render (so no `averageColor`).
+
 A selector is the layer name, `name#n` (the n-th one in panel order) when the name is duplicated, or `id:<n>`.
 
 ### `calque render <psd> --out <file> [options]`
@@ -38,7 +40,7 @@ calque render mockup.psd --out out.png \
 ```
 
 - `--replace "<smart object>=<source>"`: repeatable. A source is a path to an SVG, PNG or JPEG file, SVG text, or a `#rrggbb` color. It is drawn at the size of the smart object content (`contentWidth` x `contentHeight` in the report), then placed through the same perspective or mesh as the original.
-- `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`covering layer "..." hides the document`) and never hides it for you.
+- `--hide <layer>`: repeatable. Many mock-ups carry an opaque instruction layer on top. The report warns (`code: "cover"`, with the layer `id`) and never hides it for you.
 - `--fit contain|cover|stretch`: `contain` (default) keeps the ratio and leaves the rest transparent.
 - `--width N`: resizes the output, ratio kept.
 - `--stored-pixels`: draws smart objects from the pixels Photoshop stored, not from their content.
@@ -47,7 +49,7 @@ Layers that share one source change together. The report lists them under `repla
 
 ### `calque verify <psd> [--json]`
 
-Measures how close the render is to what Photoshop stored in the file. See [Fidelity](#fidelity).
+Measures how close the render is to what Photoshop stored in the file, and ends with a verdict: whether the document reaches 40 dB and how many smart objects reach 33 dB. See [Fidelity](#fidelity). With `--json`, each smart object and the document carry `passed` (`null` when nothing was compared) and PSNR values are capped at 100 (identical).
 
 ## MCP server
 
@@ -75,6 +77,21 @@ The intended loop for an agent:
 2. Hide a covering layer if the warnings name one.
 3. Draw the SVG with a `viewBox` of `0 0 contentWidth contentHeight`, then `replace_smart_object`.
 4. Look at the preview, adjust, then `export_image`.
+
+## The report
+
+`calque inspect --json`, `calque render` (which adds `file`) and every MCP tool (which add `id`, and `file` for `export_image`) return the same report:
+
+| Key            | Content                                                                                              |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| `document`     | `width`, `height`                                                                                    |
+| `layers`       | The layer tree, top to bottom: `id`, `name`, `type`, `visible`, `bbox`, `children`                   |
+| `smartObjects` | `selector`, `id`, `visible`, `quad`, `contentWidth`, `contentHeight`, `warp`, `filters`, `replaceable`, `reason` (when not replaceable), `sharedWith`, `averageColor` (when rendered) |
+| `fills`        | Solid color fill layers: `id`, `name`, `color`                                                       |
+| `replacements` | The replacements made so far, with the layers they changed                                           |
+| `warnings`     | See [Warnings](#warnings)                                                                            |
+
+Any layer can be targeted with `id:<id>`, for example to hide the layer a `cover` warning names.
 
 ## Supported PSD features
 
@@ -122,7 +139,7 @@ Each warning has a `code` (its category), a `level`, a `feature` and, when it is
 | `smart-object` | A smart object content that cannot be read (stored)                           |
 | `embedded`     | A warning from a PSD embedded in a smart object, with its own level           |
 | `source`       | What a replacement source loses, for example SVG text                         |
-| `cover`        | A top layer that hides the document (notice)                                  |
+| `cover`        | A top layer that hides the document (notice). `layerId` names it              |
 
 `calque verify` lists the `unsupported` and `approximate` features of a file. Stored pixels are Photoshop's own render: they are not counted as missing.
 

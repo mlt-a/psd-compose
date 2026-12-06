@@ -3,6 +3,7 @@ import { rasterizeSource, writeImage } from "./image-io.ts";
 import type { Fit } from "./image-io.ts";
 import { createWarning } from "./psd/model.ts";
 import type { PsdDocument } from "./psd/model.ts";
+import { coverCandidate } from "./psd/cover.ts";
 import { linkDecodedImage } from "./psd/pixels.ts";
 import { readPsdFile } from "./psd/read.ts";
 import { resolveLayer, resolveSelector, smartObjects } from "./psd/selector.ts";
@@ -103,14 +104,47 @@ export class Document {
     return this.#raster;
   }
 
+  /**
+   * Writes the render as a PNG or a JPEG (`format`, else from the extension of `path`), resized
+   * to `width` if given with the ratio kept.
+   */
   async export(
     path: string,
-    { format = "png", width }: { format?: "png" | "jpeg"; width?: number } = {},
-  ): Promise<void> {
+    { format = /\.jpe?g$/i.test(path) ? "jpeg" : "png", width }: ExportOptions = {},
+  ): Promise<ExportedFile> {
     await writeImage(path, this.render(), { format, width });
+    const outWidth = width ?? this.psd.width;
+    const height = Math.round((this.psd.height * outWidth) / this.psd.width);
+    return { path, format, width: outWidth, height };
   }
 
   report(): DocumentReport {
-    return buildReport(this.psd, this.render(), this.#replacements);
+    return buildReport(this.psd, this.render(), this.#replacements, {
+      storedPixels: this.#storedPixels,
+    });
   }
+}
+
+export interface ExportOptions {
+  format?: "png" | "jpeg";
+  width?: number;
+}
+
+export interface ExportedFile {
+  path: string;
+  format: "png" | "jpeg";
+  width: number;
+  height: number;
+}
+
+/**
+ * The report of a PSD without a render, for `inspect`. Pixels are read only when the top layer
+ * could cover the document: that is the one case that needs them.
+ */
+export async function inspectFile(
+  path: string,
+): Promise<{ psd: PsdDocument; report: DocumentReport }> {
+  let psd = await readPsdFile(path, { pixels: false });
+  if (coverCandidate(psd)) psd = await readPsdFile(path);
+  return { psd, report: buildReport(psd, undefined, []) };
 }

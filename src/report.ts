@@ -1,8 +1,21 @@
-import type { Bounds, Layer, PsdDocument, Quad, Warning } from "./psd/model.ts";
+import type { Bounds, Layer, LayerKind, PsdDocument, Quad, Warning } from "./psd/model.ts";
+import { coverWarning } from "./psd/cover.ts";
 import { walkLayers } from "./psd/selector.ts";
 import type { Raster } from "./raster/buffer.ts";
-import { coveringLayer } from "./verify.ts";
+import { unrenderable } from "./smart-object/render.ts";
+import { DOCUMENT_PSNR_MIN, IDENTICAL_DB, LAYER_PSNR_MIN } from "./verify.ts";
 import type { DocumentVerification, LayerVerification } from "./verify.ts";
+
+export interface LayerNode {
+  /** Pass `id:<id>` as a selector to show or hide the layer. */
+  id: number;
+  name: string;
+  type: LayerKind;
+  visible: boolean;
+  bbox?: Bounds;
+  /** Top to bottom, as in the Photoshop layers panel. */
+  children?: LayerNode[];
+}
 
 export interface SmartObjectSummary {
   selector: string;
@@ -14,6 +27,11 @@ export interface SmartObjectSummary {
   contentHeight: number;
   warp: string;
   filters: string[];
+  /** False when a replacement would be refused: `reason` says why. */
+  replaceable: boolean;
+  reason?: string;
+  /** Ids of the other smart objects that share the content: they change together. */
+  sharedWith: number[];
   /** Mean color of the render under the quad, `#rrggbb`. Absent when nothing is drawn there. */
   averageColor?: string;
 }
@@ -25,38 +43,38 @@ export interface Replacement {
   affectedLayers: { id: number; selector: string }[];
 }
 
+/** What `inspect --json`, `render` and the MCP tools all report, in the same shape. */
 export interface DocumentReport {
   document: { width: number; height: number };
+  /** The layer tree, top to bottom. */
+  layers: LayerNode[];
   smartObjects: SmartObjectSummary[];
   fills: { id: number; name: string; color: string }[];
   replacements: Replacement[];
   warnings: Warning[];
 }
 
-/** A top layer that hides everything under it is a mock-up instruction layer: hide it by choice. */
-export function coverWarning(doc: PsdDocument): Warning | undefined {
-  const name = coveringLayer(doc);
-  if (!name) return undefined;
-  return {
-    code: "cover",
-    level: "notice",
-    feature: "covering layer",
-    message: `covering layer "${name}" hides the document: hide it with --hide`,
-  };
-}
-
-/** Summarizes the document as it stands, with `render` the composite of its current state. */
+/**
+ * Summarizes the document as it stands. `render` is its composite: without it (inspect), smart
+ * objects carry no `averageColor`. `storedPixels` says that nothing can be replaced.
+ */
 export function buildReport(
   doc: PsdDocument,
-  render: Raster,
+  render: Raster | undefined,
   replacements: Replacement[],
+  { storedPixels = false }: { storedPixels?: boolean } = {},
 ): DocumentReport {
   const smartObjects: SmartObjectSummary[] = [];
   const fills: DocumentReport["fills"] = [];
+  const byId = new Map<number, Layer>();
+  walkLayers(doc.layers, (layer) => byId.set(layer.id, layer));
   walkLayers(doc.layers, (layer) => {
     const smart = layer.smartObject;
     if (smart) {
-      const color = averageColor(render, smart.quad);
+      const color = render && averageColor(render, smart.quad);
+      const reason = storedPixels
+        ? "the document is drawn from stored pixels"
+        : replaceBlock(layer, byId);
       smartObjects.push({
         selector: layer.selector ?? `id:${layer.id}`,
         id: layer.id,
@@ -66,18 +84,46 @@ export function buildReport(
         contentHeight: smart.contentHeight,
         warp: smart.warp.style,
         filters: smart.filters.filter((f) => f.enabled).map((f) => f.type),
+        replaceable: reason === undefined,
+        ...(reason && { reason }),
+        sharedWith: smart.sharedWith,
         ...(color && { averageColor: color }),
       });
     }
     if (layer.fill?.color) fills.push({ id: layer.id, name: layer.name, color: layer.fill.color });
   });
+  const cover = coverWarning(doc);
   return {
     document: { width: doc.width, height: doc.height },
+    layers: doc.layers.map(layerNode),
     smartObjects,
     fills,
     replacements,
-    warnings: [...doc.warnings, ...[coverWarning(doc)].filter((w) => w !== undefined)],
+    warnings: cover ? [...doc.warnings, cover] : doc.warnings,
   };
+}
+
+function layerNode(layer: Layer): LayerNode {
+  return {
+    id: layer.id,
+    name: layer.name,
+    type: layer.kind,
+    visible: layer.visible,
+    ...(layer.bounds && { bbox: layer.bounds }),
+    ...(layer.children && { children: layer.children.map(layerNode) }),
+  };
+}
+
+/** Why a replacement would be refused: the layer itself, or one that shares its content. */
+function replaceBlock(layer: Layer, byId: Map<number, Layer>): string | undefined {
+  const own = unrenderable(layer);
+  if (own) return own;
+  for (const id of layer.smartObject!.sharedWith) {
+    const other = byId.get(id);
+    const why = other && unrenderable(other);
+    if (why) return `"${other.selector}" shares its content: ${why}`;
+  }
+  return undefined;
 }
 
 /** Alpha-weighted mean color of the pixels inside the quad, sampled on a grid of at most ~250k. */
@@ -123,7 +169,7 @@ function inside(quad: Quad, x: number, y: number): boolean {
   return true;
 }
 
-export function formatInspect(report: PsdDocument): string {
+export function formatInspect(report: PsdDocument, warnings: Warning[] = report.warnings): string {
   const lines = [
     `${report.width}x${report.height} ${report.colorMode} ${report.bitsPerChannel}-bit`,
     "Layers (top to bottom):",
@@ -137,8 +183,8 @@ export function formatInspect(report: PsdDocument): string {
     }
   };
   walk(report.layers, 0);
-  if (report.warnings.length > 0) {
-    lines.push("Warnings:", ...report.warnings.map((warning) => `  ${warning.message}`));
+  if (warnings.length > 0) {
+    lines.push("Warnings:", ...warnings.map((warning) => `  ${warning.message}`));
   }
   return lines.join("\n");
 }
@@ -219,16 +265,33 @@ export function formatVerify(
     lines.push("Smart objects, recomputed from their content vs the stored pixels:");
     for (const layer of layers) lines.push(`  ${formatLayer(layer)}`);
   }
+  lines.push(summary(result, layers));
   return lines.join("\n");
+}
+
+/** One line: does the render hold to the bars, for the document and for its smart objects. */
+function summary(result: DocumentVerification, layers: LayerVerification[]): string {
+  const document =
+    result.passed === null
+      ? "document not compared"
+      : `document ${result.passed ? "reaches" : "is below"} ${DOCUMENT_PSNR_MIN} dB at 1/4`;
+  const compared = layers.filter((layer) => layer.passed !== null);
+  const failing = compared.filter((layer) => !layer.passed).map((layer) => layer.selector);
+  const objects =
+    layers.length === 0
+      ? ""
+      : `; ${compared.length - failing.length} of ${compared.length} compared smart objects reach ${LAYER_PSNR_MIN} dB visible at 1/4${failing.length > 0 ? ` (below: ${failing.join(", ")})` : ""}`;
+  return `Fidelity: ${document}${objects}`;
 }
 
 function formatLayer(layer: LayerVerification): string {
   const head = `${layer.selector} [${layer.kind}]`;
   if (!layer.available) return `${head} not compared: ${layer.reason}`;
   const psnr = dbOrIdentical(layer.psnr);
-  return `${head} ${psnr}, ${dbOrIdentical(layer.psnrQuarterVisible)} visible, ${dbOrIdentical(layer.psnrQuarter)} at 1/4 (max error ${layer.maxError.toFixed(1)}, ${layer.pixels} px)`;
+  return `${head} ${layer.passed ? "pass" : "FAIL"} ${psnr}, ${dbOrIdentical(layer.psnrQuarterVisible)} visible, ${dbOrIdentical(layer.psnrQuarter)} at 1/4 (max error ${layer.maxError.toFixed(1)}, ${layer.pixels} px)`;
 }
 
 function dbOrIdentical(psnr: number | null): string {
-  return psnr === null ? "identical" : `${psnr.toFixed(1)} dB`;
+  if (psnr === null) return "not measured";
+  return psnr >= IDENTICAL_DB ? "identical" : `${psnr.toFixed(1)} dB`;
 }

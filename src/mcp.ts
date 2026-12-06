@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/server";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
@@ -6,6 +7,10 @@ import { Document } from "./document.ts";
 import { encodePreview } from "./image-io.ts";
 
 const PREVIEW_SIDE = 1024;
+
+const { version } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string };
 
 const documentId = z.string().describe("The `id` returned by open_document, for example doc1.");
 
@@ -20,7 +25,7 @@ export function createServer(): McpServer {
   const documents = new Map<string, Document>();
   let counter = 0;
 
-  const server = new McpServer({ name: "calque", version: "0.1.0" });
+  const server = new McpServer({ name: "calque", version });
 
   function find(id: string): Document {
     const doc = documents.get(id);
@@ -62,12 +67,14 @@ export function createServer(): McpServer {
         "Open a PSD mock-up and return its report and a preview. Always call this first.",
         "Returns an `id` that the other tools take as `document`.",
         "Read the report before drawing anything:",
-        "- `smartObjects` lists the replaceable layers. Each has a `selector` (pass it as `layer`),",
+        "- `smartObjects` lists the smart objects. Each has a `selector` (pass it as `layer`),",
         "  and `contentWidth` x `contentHeight`: draw your SVG with that viewBox, so the logo has",
         "  the shape of the area it is placed on.",
-        "- `warnings` names what the engine cannot draw. A warning that starts with `covering layer`",
-        "  means a top layer (often an instruction sheet) hides the mock-up: hide it with",
-        "  set_layer_visibility before judging the preview.",
+        "  `replaceable: false` says the tool would refuse it, with the `reason`.",
+        "- `layers` is the whole layer tree: pass `id:<id>` as `layer` to set_layer_visibility.",
+        '- `warnings` names what the engine cannot draw. A warning with `code: "cover"` means a top',
+        "  layer (often an instruction sheet) hides the mock-up: hide it with set_layer_visibility",
+        '  (`layer: "id:<id>"`) before judging the preview.',
         "The preview is the document as it stands, at most 1024 px on its longest side.",
       ].join("\n"),
       inputSchema: z.object({
@@ -136,8 +143,9 @@ export function createServer(): McpServer {
       description: [
         "Show or hide any layer or group, then return the updated report and preview. Hiding a",
         "group hides its children.",
-        "Use it to hide the `covering layer` named in the warnings, or a layer that gets in the",
-        "way of the logo. The change is in memory: the PSD file is not modified.",
+        'Use it to hide the layer named by a `code: "cover"` warning, or any layer that gets in',
+        "the way of the logo: take its `id` from `layers` and pass `id:<id>`.",
+        "The change is in memory: the PSD file is not modified.",
       ].join("\n"),
       inputSchema: z.object({
         document: documentId,
@@ -171,15 +179,7 @@ export function createServer(): McpServer {
     },
     guarded(async ({ document, path, format, width }) => {
       const doc = find(document);
-      await doc.export(path, { format, width });
-      const { width: docWidth, height: docHeight } = doc.psd;
-      const outWidth = width ?? docWidth;
-      const file = {
-        path,
-        format: format ?? "png",
-        width: outWidth,
-        height: Math.round((docHeight * outWidth) / docWidth),
-      };
+      const file = await doc.export(path, { format, width });
       return answer(document, doc, { file });
     }),
   );

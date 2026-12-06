@@ -99,7 +99,6 @@ const LEVEL_LABELS: Record<WarningLevel, string> = {
 
 /**
  * Builds a warning, so that every message reads `<level>: <feature> on "<layer>" (<detail>)`.
- * The cover warning of `src/report.ts` is the one built by hand.
  */
 export function createWarning(
   code: string,

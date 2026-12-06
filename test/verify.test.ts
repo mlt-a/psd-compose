@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PixelData } from "ag-psd";
 import type { MaskPlane } from "../src/composite/mask.ts";
-import { QuarterGrid, comparePixels, verifyDocument } from "../src/verify.ts";
+import {
+  DOCUMENT_PSNR_MIN,
+  IDENTICAL_DB,
+  LAYER_PSNR_MIN,
+  QuarterGrid,
+  comparePixels,
+  verifyDocument,
+} from "../src/verify.ts";
+import { formatVerify } from "../src/report.ts";
 import { fixtureDocument, solidLayer } from "./fixtures/synthetic.ts";
 
 const SIZE = 8;
@@ -21,11 +29,12 @@ function preview(fill: (x: number) => number[]): PixelData {
   return { width: SIZE, height: SIZE, data };
 }
 
-test("a preview equal to the render gives an infinite PSNR and no caveat", () => {
+test("a preview equal to the render reads as identical and passes, with no caveat", () => {
   const stored = preview((x) => (x < 4 ? [255, 0, 0, 255] : [200, 200, 200, 255]));
   const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
   assert.equal(result.available, true);
-  assert.equal(result.psnr, null);
+  assert.equal(result.psnr, IDENTICAL_DB);
+  assert.equal(result.passed, true);
   assert.equal(result.maxError, 0);
   assert.equal(result.caveat, undefined);
 });
@@ -35,14 +44,32 @@ test("a preview that differs from the render reports an error", () => {
   const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
   assert.equal(result.available, true);
   assert.equal(result.maxError, 100);
-  assert.ok(result.psnr !== null && Number.isFinite(result.psnr));
+  assert.ok(result.psnr !== null && result.psnr < IDENTICAL_DB);
+  assert.equal(result.passed, false);
 });
 
 test("a uniform preview is reported as blank, not compared", () => {
   const stored = preview(() => [255, 255, 255, 255]);
   const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
   assert.equal(result.available, false);
+  assert.equal(result.passed, null);
+  assert.equal(result.psnr, null);
   assert.match(result.caveat ?? "", /blank/);
+});
+
+test("formatVerify ends with the verdict against the document bar", () => {
+  const stored = preview((x) => (x < 4 ? [255, 0, 0, 255] : [100, 100, 100, 255]));
+  const result = verifyDocument(fixtureDocument(layers(), SIZE, stored));
+  assert.match(
+    formatVerify(result),
+    new RegExp(`Fidelity: document is below ${DOCUMENT_PSNR_MIN} dB`),
+  );
+  const equal = preview((x) => (x < 4 ? [255, 0, 0, 255] : [200, 200, 200, 255]));
+  const passing = verifyDocument(fixtureDocument(layers(), SIZE, equal));
+  assert.match(
+    formatVerify(passing),
+    new RegExp(`Fidelity: document reaches ${DOCUMENT_PSNR_MIN} dB`),
+  );
 });
 
 /** A smooth texture sampled at a sub-pixel offset, as a grid of premultiplied opaque pixels. */
@@ -60,15 +87,15 @@ function textureGrid(shiftX: number): QuarterGrid {
   return grid;
 }
 
-test("quarter PSNR: identical images are infinite", () => {
-  assert.equal(textureGrid(0).psnr(textureGrid(0)), null);
+test("quarter PSNR: identical images read IDENTICAL_DB", () => {
+  assert.equal(textureGrid(0).psnr(textureGrid(0)), IDENTICAL_DB);
 });
 
-test("quarter PSNR: a 2 px shift fails the 33 dB bar, a 0.5 px shift passes it", () => {
+test("quarter PSNR: a 2 px shift fails the layer bar, a 0.5 px shift passes it", () => {
   const shifted2 = textureGrid(0).psnr(textureGrid(2));
   const shifted05 = textureGrid(0).psnr(textureGrid(0.5));
-  assert.ok(shifted2 !== null && shifted2 < 33, `2 px: ${shifted2}`);
-  assert.ok(shifted05 !== null && shifted05 > 33, `0.5 px: ${shifted05}`);
+  assert.ok(shifted2 < LAYER_PSNR_MIN, `2 px: ${shifted2}`);
+  assert.ok(shifted05 > LAYER_PSNR_MIN, `0.5 px: ${shifted05}`);
 });
 
 /** A gray image of `size` px, with a 2 px bright stripe at column 8 when `stripe` is set. */
@@ -93,8 +120,8 @@ test("visible PSNR ignores a difference under a hiding mask, the raw one does no
   const doc = { width: size, height: size };
   const [ours, theirs] = [placedImage(size, true), placedImage(size, false)];
   const hidden = comparePixels(ours, theirs, region, [constantMask(0)], doc);
-  assert.equal(hidden.psnrQuarterVisible, null);
-  assert.ok(hidden.psnrQuarter !== null && hidden.psnrQuarter < 33, `raw: ${hidden.psnrQuarter}`);
+  assert.equal(hidden.psnrQuarterVisible, IDENTICAL_DB);
+  assert.ok(hidden.psnrQuarter < LAYER_PSNR_MIN, `raw: ${hidden.psnrQuarter}`);
 });
 
 test("visible PSNR keeps a difference under a white mask", () => {
@@ -103,9 +130,6 @@ test("visible PSNR keeps a difference under a white mask", () => {
   const doc = { width: size, height: size };
   const [ours, theirs] = [placedImage(size, true), placedImage(size, false)];
   const shown = comparePixels(ours, theirs, region, [constantMask(255)], doc);
-  assert.ok(shown.psnrQuarter !== null && shown.psnrQuarter < 33, `raw: ${shown.psnrQuarter}`);
-  assert.ok(
-    shown.psnrQuarterVisible !== null && shown.psnrQuarterVisible < 33,
-    `visible: ${shown.psnrQuarterVisible}`,
-  );
+  assert.ok(shown.psnrQuarter < LAYER_PSNR_MIN, `raw: ${shown.psnrQuarter}`);
+  assert.ok(shown.psnrQuarterVisible < LAYER_PSNR_MIN, `visible: ${shown.psnrQuarterVisible}`);
 });

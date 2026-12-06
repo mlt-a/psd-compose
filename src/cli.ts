@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { Document } from "./document.ts";
+import { Document, inspectFile } from "./document.ts";
 import { readPsdFile } from "./psd/read.ts";
-import { coverWarning, formatInspect, formatVerify } from "./report.ts";
-import { coverCandidate, verifyDocument, verifyLayers } from "./verify.ts";
+import { formatInspect, formatVerify } from "./report.ts";
+import { verifyDocument, verifyLayers } from "./verify.ts";
 
 const USAGE = `Usage: calque <command> [options]
 
 Commands:
-  inspect <psd> [--json]   List layers, smart objects, selectors and warnings
+  inspect <psd> [--json]   List layers, smart objects, selectors and warnings (--json: the report)
   render <psd> --out <png> [--width N] [--replace "<smart object>=<source>" ...]
          [--fit contain|cover|stretch] [--hide <layer> ...] [--stored-pixels]
          [--displacement-map <file>]
@@ -53,12 +53,11 @@ async function main(argv: string[]): Promise<number> {
   }
   if (command === "inspect") {
     const { values, file } = parse(rest, { json: { type: "boolean" } }, "inspect");
-    const report = await readPsdFile(file, { pixels: false });
-    // Only a plain layer spanning the document can cover it: read pixels just for that case.
-    const cover = coverCandidate(report) ? coverWarning(await readPsdFile(file)) : undefined;
-    if (cover) report.warnings.push(cover);
+    const { psd, report } = await inspectFile(file);
     process.stdout.write(
-      values.json ? `${JSON.stringify(report, null, 2)}\n` : `${formatInspect(report)}\n`,
+      values.json
+        ? `${JSON.stringify(report, null, 2)}\n`
+        : `${formatInspect(psd, report.warnings)}\n`,
     );
     return 0;
   }
@@ -122,17 +121,8 @@ async function main(argv: string[]): Promise<number> {
       // oxlint-disable-next-line no-await-in-loop
       await doc.replaceSmartObject(selector, source, { fit });
     }
-    const format = /\.jpe?g$/i.test(values.out) ? "jpeg" : "png";
-    await doc.export(values.out, { format, width });
-    const { width: docWidth, height: docHeight } = doc.psd;
-    const outWidth = width ?? docWidth;
-    const report = {
-      out: values.out,
-      width: outWidth,
-      height: Math.round((docHeight * outWidth) / docWidth),
-      ...doc.report(),
-    };
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    const written = await doc.export(values.out, { width });
+    process.stdout.write(`${JSON.stringify({ file: written, ...doc.report() }, null, 2)}\n`);
     return 0;
   }
   if (command === "mcp") {

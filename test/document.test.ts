@@ -105,13 +105,12 @@ test("hiding a covering layer renders the mock-up and drops the warning", async 
     solidLayer("Delete this layer", [0, 255, 0, 255]),
   ]);
   assert.deepEqual(pixel(doc.render(), 24, 24), [0, 255, 0, 255]);
+  const cover = doc.report().warnings.find((w) => w.code === "cover");
   assert.match(
-    doc
-      .report()
-      .warnings.map((w) => w.message)
-      .join("\n"),
-    /covering layer "Delete this layer" hides the document: hide it with --hide/,
+    cover?.message ?? "",
+    /covering layer on "Delete this layer" \(.*set it hidden: id:\d+\)/,
   );
+  assert.equal(cover?.layerId, doc.report().layers[0]?.id);
   doc.setVisible("Delete this layer", false);
   assert.deepEqual(pixel(doc.render(), 24, 24), [10, 20, 30, 255]);
   assert.ok(!doc.report().warnings.some((w) => w.code === "cover"));

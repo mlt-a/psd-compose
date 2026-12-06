@@ -3,20 +3,30 @@ import type { ComposeOptions } from "./composite/compose.ts";
 import { applyMask, buildMask } from "./composite/mask.ts";
 import { buildVectorMask } from "./composite/vector-mask.ts";
 import type { MaskPlane } from "./composite/mask.ts";
+import { coveringLayer } from "./psd/cover.ts";
 import { layerImage, previewImage } from "./psd/pixels.ts";
 import type { Bounds, Layer, PsdDocument, Warning } from "./psd/model.ts";
 import { smartObjects } from "./psd/selector.ts";
 import { renderSmartObject, unrenderable } from "./smart-object/render.ts";
+
+/** Smart object bar: the visible PSNR at 1/4 resolution, in dB. "Placed where Photoshop placed it". */
+export const LAYER_PSNR_MIN = 33;
+/** Document bar: the PSNR at 1/4 resolution, in dB. */
+export const DOCUMENT_PSNR_MIN = 40;
+/** What a PSNR reads when the two sides are equal. `null` only ever means "not measured". */
+export const IDENTICAL_DB = 100;
 
 export interface DocumentVerification {
   /** False when the file stores no usable flattened preview to compare with. */
   available: boolean;
   /** Why the comparison says little: a blank preview, or one top layer hiding all the others. */
   caveat?: string;
-  /** PSNR in dB over premultiplied RGB. `null` when the render is identical. */
+  /** PSNR in dB over premultiplied RGB: `IDENTICAL_DB` when equal, `null` when not measured. */
   psnr: number | null;
   /** Same measure after a 4x4 box average of both sides: insensitive to sub-pixel phase. */
   psnrQuarter: number | null;
+  /** `psnrQuarter >= DOCUMENT_PSNR_MIN`. `null` when there is nothing meaningful to compare. */
+  passed: boolean | null;
   /** Largest per-channel error on the 0..255 scale. */
   maxError: number;
   /** Pixels compared: those where the render or the preview is not fully transparent. */
@@ -91,7 +101,7 @@ export function verifyDocument(
   );
   const psnr = score(squares, pixels);
   const psnrQuarter = ours.psnr(theirs);
-  const cover = coveringLayer(doc);
+  const cover = coveringLayer(doc)?.name;
   const caveat =
     doc.layers.length === 0
       ? "the file has no layers, the preview is the image itself"
@@ -101,6 +111,7 @@ export function verifyDocument(
     ...(caveat && { caveat }),
     psnr,
     psnrQuarter,
+    passed: caveat ? null : psnrQuarter !== null && psnrQuarter >= DOCUMENT_PSNR_MIN,
     maxError,
     pixels,
     missing,
@@ -113,6 +124,7 @@ function unavailable(missing: DocumentVerification["missing"], caveat?: string) 
     ...(caveat && { caveat }),
     psnr: null,
     psnrQuarter: null,
+    passed: null,
     maxError: 0,
     pixels: 0,
     missing,
@@ -144,8 +156,8 @@ export class QuarterGrid {
     this.sums[o + 3] = this.sums[o + 3]! + a;
   }
 
-  /** PSNR in dB against another grid over the cells where either has coverage; `null` if equal. */
-  psnr(other: QuarterGrid): number | null {
+  /** PSNR in dB against another grid over the cells where either has coverage. */
+  psnr(other: QuarterGrid): number {
     const area = CELL * CELL;
     let squares = 0;
     let cells = 0;
@@ -158,48 +170,19 @@ export class QuarterGrid {
       }
     }
     // Float sums of identical images differ by rounding noise: far above any real error.
-    const psnr = score(squares, cells);
-    return psnr !== null && psnr > 120 ? null : psnr;
+    return score(squares, cells);
   }
 }
 
-/** PSNR in dB of a sum of squared errors over `pixels` RGB pixels; `null` when it is zero. */
-function score(squares: number, pixels: number): number | null {
+/** PSNR in dB of a sum of squared errors over `pixels` RGB pixels, capped at `IDENTICAL_DB`. */
+function score(squares: number, pixels: number): number {
   const mse = pixels > 0 ? squares / (pixels * 3) : 0;
-  return mse === 0 ? null : 10 * Math.log10((255 * 255) / mse);
+  return mse === 0 ? IDENTICAL_DB : Math.min(IDENTICAL_DB, 10 * Math.log10((255 * 255) / mse));
 }
 
 function isUniform(data: ArrayLike<number>): boolean {
   for (let i = 4; i < data.length; i++) if (data[i] !== data[i - 4]) return false;
   return true;
-}
-
-/** The topmost visible layer when it is a plain layer spanning the document (pixels not read). */
-export function coverCandidate(doc: PsdDocument): Layer | undefined {
-  const top = doc.layers.find((layer) => layer.visible);
-  const { bounds } = top ?? {};
-  const plain =
-    top &&
-    !top.children &&
-    !top.clipping &&
-    top.blendMode === "normal" &&
-    top.opacity === 1 &&
-    top.fillOpacity === 1 &&
-    !(top.mask && !top.mask.disabled);
-  if (!plain || !bounds) return undefined;
-  if (bounds.left > 0 || bounds.top > 0 || bounds.right < doc.width || bounds.bottom < doc.height) {
-    return undefined;
-  }
-  return top;
-}
-
-/** Name of the topmost visible layer when it is a plain opaque layer covering the document. */
-export function coveringLayer(doc: PsdDocument): string | undefined {
-  const top = coverCandidate(doc);
-  const image = top && layerImage(top);
-  if (!top || !image) return undefined;
-  for (let i = 3; i < image.data.length; i += 4) if (image.data[i] !== 255) return undefined;
-  return top.name;
 }
 
 /** Features drawn wrong or approximately. Stored pixels are Photoshop's own render: not missing. */
@@ -228,12 +211,14 @@ export interface LayerVerification {
   /** False when the layer cannot be recomputed: `reason` says why. */
   available: boolean;
   reason?: string;
-  /** PSNR in dB over premultiplied RGB. `null` when the render is identical. */
+  /** PSNR in dB over premultiplied RGB: `IDENTICAL_DB` when equal, `null` when not measured. */
   psnr: number | null;
   /** Same measure after a 4x4 box average of both sides: insensitive to sub-pixel phase. */
   psnrQuarter: number | null;
   /** The 1/4 measure with both sides multiplied by the masks of the layer and its groups. */
   psnrQuarterVisible: number | null;
+  /** `psnrQuarterVisible >= LAYER_PSNR_MIN`. `null` when the layer was not compared. */
+  passed: boolean | null;
   /** Largest per-channel error on the 0..255 scale. */
   maxError: number;
   /** Pixels compared: those where the render or the stored layer is not fully transparent. */
@@ -259,6 +244,7 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
     psnr: null,
     psnrQuarter: null,
     psnrQuarterVisible: null,
+    passed: null,
     maxError: 0,
     pixels: 0,
   };
@@ -282,16 +268,18 @@ function verifyLayer(doc: PsdDocument, layer: Layer): LayerVerification {
   const planes = [layer, ...(ancestorsOf(doc.layers, layer) ?? [])]
     .flatMap((l) => [buildMask(l), buildVectorMask(l, doc.width, doc.height)])
     .filter((plane) => plane !== undefined);
+  const measures = comparePixels(
+    { image, left: bounds.left, top: bounds.top },
+    { image: stored, left: sb.left, top: sb.top },
+    region,
+    planes,
+    doc,
+  );
   return {
     ...base,
     available: true,
-    ...comparePixels(
-      { image, left: bounds.left, top: bounds.top },
-      { image: stored, left: sb.left, top: sb.top },
-      region,
-      planes,
-      doc,
-    ),
+    ...measures,
+    passed: measures.psnrQuarterVisible >= LAYER_PSNR_MIN,
   };
 }
 
@@ -313,7 +301,11 @@ export function comparePixels(
   region: Bounds,
   planes: MaskPlane[],
   doc: { width: number; height: number },
-): Pick<LayerVerification, "psnr" | "psnrQuarter" | "psnrQuarterVisible" | "maxError" | "pixels"> {
+): Pick<LayerVerification, "maxError" | "pixels"> & {
+  psnr: number;
+  psnrQuarter: number;
+  psnrQuarterVisible: number;
+} {
   let squares = 0;
   let maxError = 0;
   let pixels = 0;
